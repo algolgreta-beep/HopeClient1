@@ -8,6 +8,8 @@ const CONFIG = {
   download: "#", // ссылка на скачивание бесплатной версии
   version: "1.21.11",
   beta: { rub: 400, uah: 200, days: 90 },
+  // адвент-календарь: окон в декабре, шанс промокода, скидки, шанс ключа на 4 ч (иначе 1 ч)
+  advent: { days: 31, promoChance: 0.45, promoPcts: [10, 10, 15, 15, 20, 25], longKeyChance: 0.35, promoDays: 7 },
   // База API сервера лицензий (server/). Нужна, чтобы сайт видел баны за дамп
   // памяти/взлом защиты, которые ставит сервер. Пусто = проверка отключена.
   api: "",
@@ -135,7 +137,7 @@ const auth = {
     // админка при регистрации НЕ выдаётся: только ники из CONFIG.admins
     const admin = CONFIG.admins.map((n) => n.toLowerCase()).includes(id);
     users[id] = {
-      nick, email, salt, hash: await this.hash(password, salt),
+      nick, email, salt, hash: await this.hash(password, salt), uid: nextUid(users),
       role: admin ? "admin" : "user", prefix: admin ? "admin" : "", banned: false,
       created: Date.now(), betaUntil: 0, hwid: null, avatarSeed: Math.random(),
       log: [{ t: Date.now(), text: "Аккаунт создан" }],
@@ -174,6 +176,38 @@ const auth = {
   },
 };
 
+/* ===================== UID и готовый админ =====================
+   UID - порядковый номер аккаунта (1, 2, 3...). Первым всегда идёт polar.
+   Аккаунт polar создаётся сразу с ролью admin. В коде лежат только соль и
+   PBKDF2-хеш пароля, сам пароль сюда не пишется. */
+const SEED_ADMIN = {
+  nick: "polar",
+  salt: "b790fed98a2f64f2209bec42",
+  hash: "9a0ca46fed381e742a3920c3d8054b7ee6b9c5b8376d38ae1dc3ce998995c86b",
+};
+function nextUid(users) {
+  return Math.max(0, ...Object.values(users).map((u) => u.uid || 0)) + 1;
+}
+(function seedAccounts() {
+  const users = auth.users();
+  const id = SEED_ADMIN.nick;
+  if (!users[id]) {
+    users[id] = {
+      nick: SEED_ADMIN.nick, email: "", salt: SEED_ADMIN.salt, hash: SEED_ADMIN.hash,
+      role: "admin", prefix: "admin", banned: false,
+      created: Date.now(), betaUntil: 0, hwid: null, avatarSeed: 0.5,
+      log: [{ t: Date.now(), text: "Аккаунт создан" }],
+    };
+  }
+  users[id].role = "admin";
+  // UID: polar получает 1, остальные - по дате регистрации
+  const taken = new Set(Object.values(users).map((u) => u.uid).filter(Boolean));
+  if (!users[id].uid && !taken.has(1)) { users[id].uid = 1; taken.add(1); }
+  let seq = Math.max(0, ...taken);
+  Object.values(users).sort((a, b) => a.created - b.created).forEach((u) => { if (!u.uid) u.uid = ++seq; });
+  auth.save(users);
+})();
+
 /* бан: { reason, until (0 = навсегда), by, at } */
 function banInfo(u) {
   if (!u) return null;
@@ -208,10 +242,14 @@ const BAN_REASONS = ["Перепродажа ключа", "Обман при о�
 const BAN_TERMS = [["1", "1 день"], ["3", "3 дня"], ["7", "7 дней"], ["30", "30 дней"], ["0", "Навсегда"]];
 
 /* ключи беты: генерирует админ, активирует игрок */
+// "90 дн." или "4 ч"
+function keyLabel(k) { return k.hours ? `${k.hours} ч` : `${k.days} дн.`; }
+
 const keys = {
   all() { try { return JSON.parse(localStorage.getItem("hope.keys")) || {}; } catch { return {}; } },
   save(k) { localStorage.setItem("hope.keys", JSON.stringify(k)); },
-  make(days, count) {
+  // opts.hours - ключ на часы (календарь), opts.owner - личный ключ, активирует только владелец
+  make(days, count, opts = {}) {
     const all = this.all();
     const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const made = [];
@@ -222,7 +260,7 @@ const keys = {
         const chunk = (o) => [...r.slice(o, o + 4)].map((b) => abc[b % abc.length]).join("");
         k = `HOPE-${chunk(0)}-${chunk(4)}`;
       } while (all[k]);
-      all[k] = { days, created: Date.now(), usedBy: null, usedAt: 0 };
+      all[k] = { days, hours: opts.hours || 0, owner: opts.owner || null, src: opts.src || "admin", created: Date.now(), usedBy: null, usedAt: 0 };
       made.push(k);
     }
     this.save(all);
@@ -234,18 +272,161 @@ const keys = {
     if (!k) throw new Error("Такого ключа нет. Проверь, нет ли опечатки");
     if (k.usedBy) throw new Error("Этот ключ уже активирован");
     const me = auth.current();
+    if (k.owner && k.owner.toLowerCase() !== me.nick.toLowerCase()) throw new Error("Этот ключ выдан другому игроку");
+    const ms = k.hours ? k.hours * 36e5 : k.days * 864e5;
+    const label = keyLabel(k);
     k.usedBy = me.nick;
     k.usedAt = Date.now();
     this.save(all);
     auth.edit(me.nick, (u) => {
-      u.betaUntil = Math.max(Date.now(), u.betaUntil || 0) + k.days * 864e5;
+      u.betaUntil = Math.max(Date.now(), u.betaUntil || 0) + ms;
       if (!u.prefix) u.prefix = "beta";
-      u.log.unshift({ t: Date.now(), text: `Активирован ключ на ${k.days} дн.` });
+      u.log.unshift({ t: Date.now(), text: `Активирован ключ на ${label}` });
     });
-    return k.days;
+    return label;
   },
   remove(key) { const all = this.all(); delete all[key]; this.save(all); },
 };
+
+/* ===================== адвент-календарь =====================
+   В декабре каждый день открывается одно окно. Внутри либо промокод на скидку
+   для покупки беты, либо личный ключ на бету на 1 или 4 часа. Приз у каждого
+   свой: код генерируется при открытии и привязан к нику. */
+const promos = {
+  all() { try { return JSON.parse(localStorage.getItem("hope.promos")) || {}; } catch { return {}; } },
+  save(p) { localStorage.setItem("hope.promos", JSON.stringify(p)); },
+  make(pct, owner) {
+    const all = this.all();
+    const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code;
+    do {
+      const r = crypto.getRandomValues(new Uint8Array(6));
+      code = "PROMO-" + [...r].map((b) => abc[b % abc.length]).join("");
+    } while (all[code]);
+    all[code] = { pct, owner, created: Date.now(), until: Date.now() + CONFIG.advent.promoDays * 864e5, usedBy: null };
+    this.save(all);
+    return code;
+  },
+  remove(code) { const all = this.all(); delete all[code]; this.save(all); },
+};
+
+function rand01() { return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32; }
+
+function rollPrize(owner) {
+  const a = CONFIG.advent;
+  const r = rand01();
+  if (r < a.promoChance) {
+    const pct = a.promoPcts[Math.floor(rand01() * a.promoPcts.length)];
+    const code = promos.make(pct, owner);
+    return { type: "promo", code, pct, until: promos.all()[code].until };
+  }
+  const hours = rand01() < a.longKeyChance ? 4 : 1;
+  const [code] = keys.make(0, 1, { hours, owner, src: "advent" });
+  return { type: "key", code, hours };
+}
+
+// где мы в календаре: день декабря или null, если сейчас не декабрь
+function adventToday() {
+  const now = new Date();
+  if (now.getMonth() !== 11) return { year: now.getFullYear(), day: null, before: now.getMonth() < 11 };
+  return { year: now.getFullYear(), day: Math.min(now.getDate(), CONFIG.advent.days), before: false };
+}
+const adventKey = (year, day) => `${year}-12-${String(day).padStart(2, "0")}`;
+
+function openAdventDay() {
+  const t = adventToday();
+  if (!t.day) throw new Error("Календарь открыт только в декабре");
+  const me = auth.current();
+  const k = adventKey(t.year, t.day);
+  if (me.advent?.[k]) return me.advent[k];
+  const prize = rollPrize(me.nick);
+  auth.edit(me.nick, (u) => {
+    u.advent = u.advent || {};
+    u.advent[k] = { ...prize, at: Date.now() };
+    u.log.unshift({ t: Date.now(), text: `Календарь, окно ${t.day}: ${prize.type === "promo" ? `скидка ${prize.pct}%` : `ключ на ${prize.hours} ч`}` });
+  });
+  return prize;
+}
+
+const prizeShort = (p) => p.type === "promo" ? `−${p.pct}%` : `${p.hours} ч`;
+
+function adventCalendar(u) {
+  const t = adventToday();
+  const year = t.year;
+  const days = CONFIG.advent.days;
+  const opened = u.advent || {};
+  const openedCount = Object.keys(opened).filter((k) => k.startsWith(`${year}-12-`)).length;
+  const offset = (new Date(year, 11, 1).getDay() + 6) % 7; // понедельник = 0
+  const cells = [];
+  for (let i = 0; i < offset; i++) cells.push(`<span class="adv-cell blank" aria-hidden="true"></span>`);
+  for (let d = 1; d <= days; d++) {
+    const p = opened[adventKey(year, d)];
+    if (p) {
+      cells.push(`<button type="button" class="adv-cell opened ${p.type}" data-prize="${adventKey(year, d)}" aria-label="Окно ${d}: ${p.type === "promo" ? `скидка ${p.pct}%` : `ключ на ${p.hours} ч`}">
+        <span class="adv-num">${d}</span><span class="adv-prize">${p.type === "promo" ? "%" : I.key}<b>${prizeShort(p)}</b></span></button>`);
+    } else if (t.day === d) {
+      cells.push(`<button type="button" class="adv-cell today" id="adv-open" aria-label="Открыть окно ${d}">
+        <span class="adv-num">${d}</span><span class="adv-cta">Открыть</span></button>`);
+    } else if (t.day && d < t.day) {
+      cells.push(`<span class="adv-cell missed" title="Окно пропущено"><span class="adv-num">${d}</span></span>`);
+    } else {
+      cells.push(`<span class="adv-cell locked" title="Откроется ${d} декабря"><span class="adv-num">${d}</span>${I.lock}</span>`);
+    }
+  }
+  const sub = t.day
+    ? (opened[adventKey(year, t.day)] ? "Сегодняшнее окно уже открыто. Следующее завтра." : "Сегодняшнее окно ждёт. Внутри скидка на бету или ключ на час-четыре.")
+    : (t.before ? "Окна начнут открываться 1 декабря." : "Календарь закончился. Увидимся в следующем декабре.");
+  return `
+    <article class="glass adv g-wide">
+      <div class="adv-head">
+        <div>
+          <h3 class="adv-title">Адвент-календарь</h3>
+          <p class="g-note">${sub}</p>
+        </div>
+        <span class="meta-chip">Открыто ${openedCount} из ${days}</span>
+      </div>
+      <div class="adv-week" aria-hidden="true">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((w) => `<span>${w}</span>`).join("")}</div>
+      <div class="adv-grid">${cells.join("")}</div>
+    </article>`;
+}
+
+function prizeDialog(prize, fresh) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "modal prize";
+  const isPromo = prize.type === "promo";
+  const keyUsed = !isPromo && keys.all()[prize.code]?.usedBy;
+  dlg.innerHTML = `
+    <div class="modal-body">
+      <p class="prize-eyebrow">${fresh ? "Тебе выпало" : "Твой приз"}</p>
+      <div class="prize-val">${isPromo ? `−${prize.pct}%` : `${prize.hours} ч`}</div>
+      <p class="prize-what">${isPromo
+        ? `Скидка на бету. Назови код в Telegram при оплате, действует до ${fmtDate(prize.until)}.`
+        : `Бета на ${prize.hours === 1 ? "один час" : "четыре часа"}. Ключ личный, активировать можешь только ты.`}</p>
+      <div class="prize-code">
+        <code>${prize.code}</code>
+        <button type="button" class="chip-btn" data-copy="${prize.code}">${I.copy} Копировать</button>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost btn-small" data-close>Закрыть</button>
+        ${isPromo
+          ? `<a class="btn btn-light btn-small" href="${CONFIG.telegram}" target="_blank" rel="noopener">${I.tg} Купить со скидкой</a>`
+          : keyUsed ? `<span class="rc-lock">${I.check} Уже активирован</span>`
+                    : `<button type="button" class="btn btn-light btn-small" data-activate>${I.zap} Активировать</button>`}
+      </div>
+    </div>`;
+  document.body.append(dlg);
+  dlg.querySelector("[data-close]").addEventListener("click", () => dlg.close());
+  dlg.querySelector("[data-copy]").addEventListener("click", (e) => {
+    navigator.clipboard?.writeText(prize.code).then(() => toast("Скопировано"), () => toast(prize.code));
+  });
+  dlg.querySelector("[data-activate]")?.addEventListener("click", () => {
+    try { const label = keys.redeem(prize.code); toast(`Готово! +${label} беты`); dlg.close(); }
+    catch (ex) { toast(ex.message); }
+  });
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener("close", () => { dlg.remove(); render(); });
+  dlg.showModal();
+}
 
 /* ===================== главная ===================== */
 function home() {
@@ -471,96 +652,156 @@ const TABS = [
   ["security", "Аккаунт"],
 ];
 
+let cabTabPrev = null;
 function cabinet(tab = "overview") {
   const u = auth.current();
   if (!u) { location.hash = "#/login"; return ""; }
   const beta = u.betaUntil > Date.now();
   const daysLeft = beta ? Math.ceil((u.betaUntil - Date.now()) / 864e5) : 0;
   const progress = beta ? Math.min(1, daysLeft / CONFIG.beta.days) : 0;
+  // меньше суток (ключ из календаря на 1-4 ч) - показываем часы
+  const msLeft = beta ? u.betaUntil - Date.now() : 0;
+  const short = beta && msLeft < 864e5;
+  const leftNum = short ? Math.ceil(msLeft / 36e5) : daysLeft;
+  const leftUnit = short ? "ч" : "дн.";
+  const tabIdx = Math.max(0, TABS.findIndex(([id]) => id === tab));
+  const from = cabTabPrev ?? tabIdx;
+  cabTabPrev = tabIdx;
 
-  const subRow = `
-    <div class="row-card">
-      <div class="rc-main">
-        <div class="rc-title">${beta ? "Beta" : "Free"} <span class="dot ${beta ? "on" : ""}"></span></div>
-        <div class="rc-sub">${beta ? `${daysLeft} дн. · до ${fmtDate(u.betaUntil)}` : "Бессрочно"}</div>
-        ${beta ? `<div class="bar thin"><i style="--p:${progress}"></i></div>` : ""}
+  // скрытое значение: размыто, пока не нажмёшь
+  const spoiler = (val, label, mono) => val
+    ? `<button type="button" class="spoiler${mono ? " mono" : ""}" data-spoiler aria-pressed="false" title="Нажми, чтобы показать"><span aria-label="${label}">${esc(val)}</span></button>`
+    : `<span class="dim">нет</span>`;
+
+  const subCard = `
+    <article class="glass g-card">
+      <div class="g-top">
+        <span class="g-label">Подписка</span>
+        <span class="state ${beta ? "on" : ""}"><i></i>${beta ? "Активна" : "Free"}</span>
       </div>
-      ${beta ? `<a class="btn btn-ghost btn-small" href="${CONFIG.telegram}" target="_blank" rel="noopener">Продлить</a>`
-             : `<a class="btn btn-light btn-small" href="#/cabinet/sub">Активировать бету</a>`}
-    </div>`;
+      <div class="g-big">${beta ? `${leftNum}<small>${leftUnit}</small>` : "Free"}</div>
+      <p class="g-note">${beta ? `Бета до ${short ? fmtTime(u.betaUntil) : fmtDate(u.betaUntil)}` : "Бесплатная версия, без срока"}</p>
+      ${beta ? `<div class="bar thin"><i style="--p:${progress}"></i></div>` : ""}
+      <div class="g-actions">
+        ${beta ? `<a class="btn btn-ghost btn-small" href="${CONFIG.telegram}" target="_blank" rel="noopener">${I.tg} Продлить</a>`
+               : `<a class="btn btn-light btn-small" href="#/cabinet/sub">${I.key} Активировать бету</a>`}
+      </div>
+    </article>`;
 
   const dlRow = (name, sub, ok) => `
-    <div class="row-card">
-      <div class="rc-main"><div class="rc-title">${name}</div><div class="rc-sub">${sub}</div></div>
-      ${ok ? `<a class="btn btn-ghost btn-small" href="${CONFIG.download}" data-download>${I.down} Скачать</a>` : `<span class="rc-lock">${I.lock} нужна бета</span>`}
+    <div class="g-row">
+      <span class="g-ico">${I.box}</span>
+      <div class="g-row-main"><b>${name}</b><small>${sub}</small></div>
+      ${ok ? `<a class="btn btn-ghost btn-small" href="${CONFIG.download}" data-download>${I.down} Скачать</a>`
+           : `<span class="rc-lock">${I.lock} нужна бета</span>`}
     </div>`;
 
-  const panels = {
-    overview: `
-      <h4 class="sec-t">Подписка</h4>
-      ${subRow}
-      <h4 class="sec-t">Загрузки</h4>
-      ${dlRow(`${CONFIG.name} Free`, "Fabric", true)}
-      ${dlRow(`${CONFIG.name} Beta`, "Fabric", beta)}
-      <h4 class="sec-t">Активность</h4>
-      <div class="log">${u.log.slice(0, 5).map((l) => `<div><span>${esc(l.text)}</span><time>${fmtTime(l.t)}</time></div>`).join("")}</div>`,
-    sub: `
-      <h4 class="sec-t">Текущий тариф</h4>
-      ${subRow}
-      <h4 class="sec-t">Ключ</h4>
-      <form id="redeem" class="inline-form" novalidate>
-        <input class="field mono" name="key" placeholder="HOPE-XXXX-XXXX" spellcheck="false" autocomplete="off" maxlength="14">
-        <button class="btn btn-light btn-small" type="submit">Активировать</button>
-      </form>
-      <p class="note">После оплаты пришлём ключ в Telegram. Бета стоит ${CONFIG.beta.rub} ₽ или ${CONFIG.beta.uah} грн за ${CONFIG.beta.days} дней, дни суммируются. <a href="${CONFIG.telegram}" target="_blank" rel="noopener">${CONFIG.tgHandle}</a></p>`,
-    downloads: `
-      <h4 class="sec-t">Сборки</h4>
-      ${dlRow(`${CONFIG.name} Free`, "Fabric", true)}
-      ${dlRow(`${CONFIG.name} Beta`, beta ? "свежая сборка" : "Fabric", beta)}
-      <h4 class="sec-t">Установка</h4>
-      <ol class="ol">
-        <li>Поставь Fabric Loader</li>
-        <li>Файл в <code>.minecraft/mods</code></li>
-        <li>Меню открывается на правый Shift</li>
-      </ol>`,
-    security: `
-      <h4 class="sec-t">Данные</h4>
-      <div class="list compact">
-        <div><span>Ник</span>${esc(u.nick)}</div>
-        <div><span>Префикс</span>${badge(u, true) || "-"}</div>
-        <div><span>Почта</span>${u.email ? esc(u.email) : "-"}</div>
-        <div><span>Регистрация</span>${fmtDate(u.created)}</div>
-        <div><span>Привязка к ПК</span>${u.hwid ? `<code>${esc(u.hwid)}</code> <button class="link-btn" id="hwid-reset">сбросить</button>` : "нет"}</div>
+  const dlCard = (title) => `
+    <article class="glass g-card">
+      <div class="g-top"><span class="g-label">${title}</span><span class="g-hint">Fabric ${CONFIG.version}</span></div>
+      <div class="g-rows">
+        ${dlRow(`${CONFIG.name} Free`, "Стабильная сборка", true)}
+        ${dlRow(`${CONFIG.name} Beta`, beta ? "Свежая сборка" : "Для подписчиков", beta)}
       </div>
-      <h4 class="sec-t">Пароль</h4>
-      <form id="pass-form" class="stack" novalidate>
-        <input class="field" name="old" type="password" placeholder="Текущий" autocomplete="current-password">
-        <input class="field" name="new1" type="password" placeholder="Новый" autocomplete="new-password">
-        <input class="field" name="new2" type="password" placeholder="Ещё раз" autocomplete="new-password">
-        <p class="form-error" role="alert"></p>
-        <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Сменить пароль</button>
-      </form>`,
+    </article>`;
+
+  const logCard = `
+    <article class="glass g-card g-wide">
+      <div class="g-top"><span class="g-label">Активность</span></div>
+      <div class="g-log">${u.log.slice(0, 6).map((l) => `<div><i></i><span>${esc(l.text)}</span><time>${fmtTime(l.t)}</time></div>`).join("")}</div>
+    </article>`;
+
+  const myPromos = Object.entries(promos.all())
+    .filter(([, p]) => p.owner?.toLowerCase() === u.nick.toLowerCase() && p.until > Date.now() && !p.usedBy);
+  const promoCard = `
+    <article class="glass g-card g-wide">
+      <div class="g-top"><span class="g-label">Мои промокоды</span><span class="g-hint">из адвент-календаря</span></div>
+      ${myPromos.length ? `<div class="g-rows">${myPromos.map(([code, p]) => `
+        <div class="g-row">
+          <span class="g-ico promo-ico">%</span>
+          <div class="g-row-main"><b>−${p.pct}% на бету</b><small>до ${fmtDate(p.until)}</small></div>
+          <button type="button" class="uid-chip" data-copy="${code}">${code} ${I.copy}</button>
+        </div>`).join("")}</div>`
+      : `<p class="g-note" style="margin:0">Пока пусто. Промокоды выпадают в <a href="#/cabinet">адвент-календаре</a>, одно окно в день.</p>`}
+    </article>`;
+
+  const panels = {
+    overview: `<div class="g-grid">${adventCalendar(u)}${subCard}${dlCard("Загрузки")}${logCard}</div>`,
+    sub: `
+      <div class="g-grid">
+        ${subCard}
+        <article class="glass g-card">
+          <div class="g-top"><span class="g-label">Ключ активации</span></div>
+          <form id="redeem" class="inline-form" novalidate>
+            <input class="field mono" name="key" placeholder="HOPE-XXXX-XXXX" spellcheck="false" autocomplete="off" maxlength="14" aria-label="Ключ">
+            <button class="btn btn-light btn-small" type="submit">Активировать</button>
+          </form>
+          <p class="note">Ключ приходит в Telegram после оплаты. Промокод из календаря назови при оплате. Бета стоит ${CONFIG.beta.rub} ₽ или ${CONFIG.beta.uah} грн за ${CONFIG.beta.days} дней, дни суммируются. <a href="${CONFIG.telegram}" target="_blank" rel="noopener">${CONFIG.tgHandle}</a></p>
+        </article>
+        ${promoCard}
+      </div>`,
+    downloads: `
+      <div class="g-grid">
+        ${dlCard("Сборки")}
+        <article class="glass g-card">
+          <div class="g-top"><span class="g-label">Установка</span></div>
+          <ol class="g-steps">
+            <li><b>1</b>Поставь Fabric Loader</li>
+            <li><b>2</b>Положи файл в <code>.minecraft/mods</code></li>
+            <li><b>3</b>Меню открывается на правый Shift</li>
+          </ol>
+        </article>
+      </div>`,
+    security: `
+      <div class="g-grid">
+        <article class="glass g-card">
+          <div class="g-top"><span class="g-label">Данные</span></div>
+          <div class="g-kv">
+            <div><span>UID</span><button type="button" class="uid-chip" data-copy="${u.uid}" title="Скопировать">${u.uid} ${I.copy}</button></div>
+            <div><span>Ник</span><b>${esc(u.nick)}</b></div>
+            <div><span>Префикс</span>${badge(u, true) || `<span class="dim">нет</span>`}</div>
+            <div><span>Почта</span>${spoiler(u.email, "почта")}</div>
+            <div><span>Регистрация</span>${fmtDate(u.created)}</div>
+            <div><span>Привязка к ПК</span><span class="g-hwid">${spoiler(u.hwid, "HWID", true)}${u.hwid ? `<button class="link-btn" id="hwid-reset">сбросить</button>` : ""}</span></div>
+          </div>
+        </article>
+        <article class="glass g-card">
+          <div class="g-top"><span class="g-label">Пароль</span></div>
+          <form id="pass-form" class="stack" novalidate>
+            <input class="field" name="old" type="password" placeholder="Текущий" autocomplete="current-password" aria-label="Текущий пароль">
+            <input class="field" name="new1" type="password" placeholder="Новый" autocomplete="new-password" aria-label="Новый пароль">
+            <input class="field" name="new2" type="password" placeholder="Ещё раз" autocomplete="new-password" aria-label="Новый пароль ещё раз">
+            <p class="form-error" role="alert"></p>
+            <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Сменить пароль</button>
+          </form>
+        </article>
+      </div>`,
   };
 
   return `
   <div class="page page-top">
     <section style="padding-top:0">
-      <div class="wrap cab2">
-        <header class="cab2-head reveal">
-          <div class="mini-ava lg">${esc(u.nick[0].toUpperCase())}</div>
-          <div class="cab2-id">
-            <div class="cab2-nick">${esc(u.nick)} ${badge(u, true)}</div>
-            <div class="rc-sub">${beta ? "Beta" : "Free"} · с ${fmtDate(u.created)}</div>
+      <div class="wrap cab3">
+        <header class="glass cab3-hero reveal">
+          <div class="cab3-ava">${esc(u.nick[0].toUpperCase())}</div>
+          <div class="cab3-id">
+            <div class="cab3-nick">${esc(u.nick)} ${badge(u, true)}</div>
+            <div class="cab3-meta">
+              <button type="button" class="uid-chip" data-copy="${u.uid}" title="Скопировать UID">UID ${u.uid} ${I.copy}</button>
+              <span class="meta-chip">${beta ? "Beta" : "Free"}</span>
+              <span class="meta-chip">с ${fmtDate(u.created)}</span>
+            </div>
           </div>
           <div class="cab-head-actions">
-            ${hasPerm(u, "view") ? `<a class="btn btn-ghost btn-small" href="#/admin">Админка</a>` : ""}
-            <button class="btn btn-ghost btn-small" id="logout">Выйти</button>
+            ${hasPerm(u, "view") ? `<a class="btn btn-ghost btn-small" href="#/admin">${I.shield} Админка</a>` : ""}
+            <button class="btn btn-ghost btn-small" id="logout">${I.out} Выйти</button>
           </div>
         </header>
-        <nav class="tabs2 reveal" aria-label="Кабинет">
-          ${TABS.map(([id, label]) => `<a href="#/cabinet/${id}" class="${id === tab ? "on" : ""}">${label}</a>`).join("")}
+        <nav class="glass cab3-tabs reveal" aria-label="Кабинет" style="--n:${TABS.length};--i:${from}" data-to="${tabIdx}">
+          <span class="cab3-pill" aria-hidden="true"></span>
+          ${TABS.map(([id, label]) => `<a href="#/cabinet/${id}" class="${id === tab ? "on" : ""}" ${id === tab ? 'aria-current="page"' : ""}>${label}</a>`).join("")}
         </nav>
-        <div class="cab-main cab2-body">${panels[tab] || panels.overview}</div>
+        <div class="cab-main cab3-body">${panels[tab] || panels.overview}</div>
       </div>
     </section>
   </div>`;
@@ -620,13 +861,13 @@ function secUsers() {
   const flt = adminState.filter || "all";
   const betaCount = users.filter((u) => u.betaUntil > now).length;
   const bannedCount = users.filter((u) => banInfo(u)).length;
-  const shown = users.filter((u) => (!q || u.nick.toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q))
+  const shown = users.filter((u) => (!q || u.nick.toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q) || String(u.uid) === q.replace(/^#|^uid\s*/, ""))
     && (flt === "all" || (flt === "beta" && u.betaUntil > now) || (flt === "banned" && banInfo(u)) || (flt === "admins" && hasPerm(u, "view"))));
   return `
     <div class="adm2-card reveal">
       <div class="adm-head">
         <h4 class="sec-t" style="margin:0">Пользователи <em class="dim">${users.length}</em></h4>
-        <input class="field adm-search" id="adm-search" placeholder="Поиск по нику или почте" value="${esc(adminState.q || "")}" spellcheck="false">
+        <input class="field adm-search" id="adm-search" placeholder="Ник, почта или UID" value="${esc(adminState.q || "")}" spellcheck="false">
       </div>
       <div class="adm-filters">
         ${[["all", "Все", users.length], ["beta", "С бетой", betaCount], ["banned", "Забаненные", bannedCount], ["admins", "С доступом", users.filter((u) => hasPerm(u, "view")).length]]
@@ -640,10 +881,10 @@ function secUsers() {
           const self = u.nick === me.nick;
           return `
           <div class="adm-tr ${banInfo(u) ? "banned" : ""}" role="row" data-nick="${esc(u.nick)}">
-            <span class="adm-user"><i class="mini-ava">${esc(u.nick[0].toUpperCase())}</i><span><b>${esc(u.nick)}</b> ${badge(u, true)}<small>${u.email ? esc(u.email) : "без почты"} · ${fmtDate(u.created)}</small>${banInfo(u) ? `<small class="ban-line">${I.lock} ${banInfo(u).until === 0 ? "навсегда" : "до " + fmtTime(banInfo(u).until)}${banInfo(u).reason ? " · " + esc(banInfo(u).reason) : ""}${banInfo(u).by ? " · " + esc(banInfo(u).by) : ""}</small>` : ""}</span></span>
+            <span class="adm-user"><i class="mini-ava">${esc(u.nick[0].toUpperCase())}</i><span><b>${esc(u.nick)}</b> ${badge(u, true)}<small>UID ${u.uid} · ${u.email ? `<button type="button" class="spoiler sm" data-spoiler aria-pressed="false" title="Нажми, чтобы показать"><span>${esc(u.email)}</span></button>` : "без почты"} · ${fmtDate(u.created)}</small>${banInfo(u) ? `<small class="ban-line">${I.lock} ${banInfo(u).until === 0 ? "навсегда" : "до " + fmtTime(banInfo(u).until)}${banInfo(u).reason ? " · " + esc(banInfo(u).reason) : ""}${banInfo(u).by ? " · " + esc(banInfo(u).by) : ""}</small>` : ""}</span></span>
             <span><select class="field adm-select" data-act="role" ${self ? "disabled" : ""}>${roleOpts(u.role)}</select></span>
             <span><select class="field adm-select" data-act="prefix">${prefixOpts(u.prefix)}</select></span>
-            <span class="adm-beta">${beta ? `<b>${days}</b> дн.` : `<em>нет</em>`}</span>
+            <span class="adm-beta">${beta ? (u.betaUntil - now < 864e5 ? `<b>${Math.ceil((u.betaUntil - now) / 36e5)}</b> ч` : `<b>${days}</b> дн.`) : `<em>нет</em>`}</span>
             <span class="adm-actions">
               <button class="chip-btn" data-act="beta" data-days="30">+30</button>
               <button class="chip-btn" data-act="beta" data-days="90">+90</button>
@@ -688,6 +929,7 @@ function secRoles() {
 
 function secKeys() {
   const allKeys = Object.entries(keys.all()).sort((a, b) => b[1].created - a[1].created);
+  const allPromos = Object.entries(promos.all()).sort((a, b) => b[1].created - a[1].created);
   return `
     <div class="adm2-card reveal">
       <div class="adm-head">
@@ -702,13 +944,28 @@ function secKeys() {
         ${allKeys.map(([k, v]) => `
           <div class="key-row ${v.usedBy ? "used" : ""}">
             <code>${k}</code>
-            <span>${v.days} дн.</span>
+            <span>${keyLabel(v)}${v.src === "advent" ? " · календарь" : ""}</span>
             <span class="key-st">${v.usedBy ? `у ${esc(v.usedBy)} · ${fmtTime(v.usedAt)}` : "свободен"}</span>
             <span class="adm-actions">
               ${v.usedBy ? "" : `<button class="chip-btn" data-copy="${k}">${I.copy} Копировать</button>`}
               <button class="chip-btn danger" data-delkey="${k}">Удалить</button>
             </span>
           </div>`).join("") || `<p class="muted-p" style="padding:8px 0 0">Ключей пока нет</p>`}
+      </div>
+    </div>
+    <div class="adm2-card reveal">
+      <h4 class="sec-t" style="margin-top:0">Промокоды из календаря <em class="dim">${allPromos.length}</em></h4>
+      <div class="keys">
+        ${allPromos.map(([c, p]) => `
+          <div class="key-row ${p.until < Date.now() ? "used" : ""}">
+            <code>${c}</code>
+            <span>−${p.pct}%</span>
+            <span class="key-st">${esc(p.owner)} · ${p.until < Date.now() ? "истёк" : "до " + fmtDate(p.until)}</span>
+            <span class="adm-actions">
+              <button class="chip-btn" data-copy="${c}">${I.copy} Копировать</button>
+              <button class="chip-btn danger" data-delpromo="${c}">Удалить</button>
+            </span>
+          </div>`).join("") || `<p class="muted-p" style="padding:8px 0 0">Пока никто не выбил промокод</p>`}
       </div>
     </div>`;
 }
@@ -1201,7 +1458,7 @@ function enhance() {
       e.preventDefault();
       try {
         const days = keys.redeem(redeem.key.value.trim());
-        toast(`Готово! +${days} дней беты`);
+        toast(`Готово! +${days} беты`);
         render();
       } catch (ex) { shake(redeem); toast(ex.message); }
     });
@@ -1221,6 +1478,36 @@ function enhance() {
       toast("Пароль обновлён");
     } catch (ex) { err.textContent = ex.message; shake(passForm); }
   });
+
+  // адвент-календарь: открыть сегодняшнее окно / посмотреть прошлый приз
+  const advBtn = document.getElementById("adv-open");
+  advBtn?.addEventListener("click", () => {
+    if (advBtn.classList.contains("opening")) return;
+    let prize;
+    try { prize = openAdventDay(); } catch (ex) { toast(ex.message); return; }
+    advBtn.classList.add("opening");
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setTimeout(() => prizeDialog(prize, true), calm ? 0 : 480);
+  });
+  app.querySelectorAll("[data-prize]").forEach((b) => b.addEventListener("click", () => {
+    const p = auth.current()?.advent?.[b.dataset.prize];
+    if (p) prizeDialog(p, false);
+  }));
+  app.querySelectorAll("[data-delpromo]").forEach((b) => b.addEventListener("click", () => {
+    promos.remove(b.dataset.delpromo);
+    toast("Промокод удалён");
+    render();
+  }));
+
+  // скрытые значения (почта, HWID): клик показывает / прячет
+  app.querySelectorAll("[data-spoiler]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = b.classList.toggle("open");
+    b.setAttribute("aria-pressed", String(open));
+  }));
+  // плашка вкладок кабинета доезжает от прошлой вкладки до новой
+  const tabs = app.querySelector(".cab3-tabs");
+  if (tabs) requestAnimationFrame(() => requestAnimationFrame(() => tabs.style.setProperty("--i", tabs.dataset.to)));
 
   document.getElementById("hwid-reset")?.addEventListener("click", () => {
     auth.update((u) => { u.hwid = null; u.log.unshift({ t: Date.now(), text: "Сброшена привязка к ПК" }); });
