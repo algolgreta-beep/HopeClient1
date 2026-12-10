@@ -1,0 +1,34 @@
+# Секреты и локальные данные — никогда в образ
+backend/data/
+*.pem
+*.key
+*.env
+.env
+
+# Клиент / gradle / нативка — к сайту не относятся
+src/
+native/
+obfuscator/
+plugins/
+config/
+gradle/
+gradlew
+gradlew.bat
+build.gradle
+settings.gradle
+gradle.properties
+build/
+.gradle/
+libs/
+run/
+mappings/
+
+# Мусор
+.git/
+node_modules/
+*.log
+*.jar
+*.exe
+*.dll
+*.zip
+*.7z
