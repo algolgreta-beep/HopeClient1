@@ -5,6 +5,8 @@
 //   POST /api/login           {login,password}              -> {token}
 //   POST /api/redeem          {token,key}                   -> {ok,betaUntil}
 //   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
+//   PUT  /api/admin/launcher  тело = exe    (X-Admin-Token) -> {ok,size}  (заливка файла лаунчера)
+//   GET  /download/launcher   -> сам exe лаунчера (отдаётся с диска, в git не лежит)
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 import http from 'http';
 import fs from 'fs';
@@ -20,6 +22,7 @@ const PORT = process.env.PORT || 8080;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
 const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
 const DAY = 86400000;
+const LAUNCHER_FILE = 'Hope.exe';
 
 // Папка сайта (frontend). На проде backend отдаёт и сайт, и API — один сервис.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -265,10 +268,54 @@ const routes = {
     if (!u || !u.banned) return send(res, 200, { banned: false });
     send(res, 200, { banned: true, reason: u.banReason || '', at: u.bannedAt || 0 });
   },
+
+  // Отдаём файл лаунчера с диска (не из git — exe туда не кладём).
+  'GET /download/launcher': (req, res) => {
+    const file = path.join(store.dataDir, 'launcher', LAUNCHER_FILE);
+    fs.stat(file, (err, st) => {
+      if (err) return send(res, 404, { error: 'лаунчер скоро появится' });
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': st.size,
+        'Content-Disposition': `attachment; filename="${LAUNCHER_FILE}"`,
+      });
+      fs.createReadStream(file).pipe(res);
+    });
+  },
 };
+
+// Заливка exe лаунчера (сырое тело, не JSON) — отдельно от общего роутинга,
+// т.к. файл большой и обычный readBody режет тело на 64 КБ.
+function uploadLauncher(req, res) {
+  if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
+  if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+  const dir = path.join(store.dataDir, 'launcher');
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, LAUNCHER_FILE);
+  const tmp = dest + '.' + process.pid + '.tmp';
+  const out = fs.createWriteStream(tmp);
+  let size = 0;
+  const MAX = 300 * 1024 * 1024; // 300 МБ с запасом
+  let tooBig = false;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > MAX && !tooBig) { tooBig = true; req.destroy(); out.destroy(); fs.unlink(tmp, () => {}); }
+  });
+  req.on('error', () => {});
+  req.pipe(out);
+  out.on('finish', () => {
+    if (tooBig) return;
+    fs.rename(tmp, dest, (err) => {
+      if (err) return send(res, 500, { error: String(err.message || err) });
+      send(res, 200, { ok: true, size });
+    });
+  });
+  out.on('error', (e) => send(res, 500, { error: String(e.message || e) }));
+}
 
 const server = http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
+  if (req.method === 'PUT' && url === '/api/admin/launcher') return uploadLauncher(req, res);
   const handler = routes[`${req.method} ${url}`];
   if (!handler) {
     if (req.method === 'GET' && !url.startsWith('/api/')) return serveStatic(res, url);

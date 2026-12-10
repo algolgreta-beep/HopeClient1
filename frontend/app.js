@@ -5,8 +5,9 @@ const CONFIG = {
   name: "Hope",
   telegram: "https://t.me/berberbaraha",
   tgHandle: "@berberbaraha",
-  download: "#", // ссылка на скачивание бесплатной версии
-  version: "1.21.11",
+  download: "/download/launcher", // лаунчер, отдаётся самим бекендом с этого домена
+  version: "1.21.4",
+  versionNext: "1.21.11", // показываем как "скоро", лаунчер пока ставит version выше
   beta: { rub: 400, uah: 200, days: 90 },
   // адвент-календарь: окон в декабре, шанс промокода, скидки, шанс ключа на 4 ч (иначе 1 ч)
   advent: { days: 31, promoChance: 0.45, promoPcts: [10, 10, 15, 15, 20, 25], longKeyChance: 0.35, promoDays: 7 },
@@ -495,19 +496,6 @@ function home() {
       </div>
     </section>
 
-    <section>
-      <div class="wrap">
-        <div class="section-head">
-          <h2 class="reveal">Установка</h2>
-        </div>
-        <div class="steps">
-          <div class="step reveal"><b>01</b><h3>Скачай</h3><p>Один файл.</p></div>
-          <div class="step reveal" style="--i:1"><b>02</b><h3>Положи в mods</h3><p>Нужен Fabric. Если не получится, пиши, поможем.</p></div>
-          <div class="step reveal" style="--i:2"><b>03</b><h3>Заходи</h3><p>Меню открывается на правый Shift.</p></div>
-        </div>
-      </div>
-    </section>
-
     <section class="cta">
       <div class="wrap">
         <h2 class="reveal">Качай и пробуй</h2>
@@ -577,7 +565,7 @@ const FAQ = [
   ["Он правда бесплатный?", "Да. Основная версия бесплатная, без пробного периода. Платная только бета, в ней новые функции выходят раньше."],
   ["Как купить бету?", `Напиши в Telegram ${CONFIG.tgHandle}. ${CONFIG.beta.rub} ₽ или ${CONFIG.beta.uah} грн за ${CONFIG.beta.days} дней. После оплаты пришлём ключ, его надо ввести в кабинете.`],
   ["Зачем нужен аккаунт?", "Чтобы привязать бету к тебе и видеть, сколько дней осталось. Для бесплатной версии аккаунт не обязателен."],
-  ["Как установить?", "Нужен Fabric. Кидаешь файл в папку mods и запускаешь игру."],
+  ["Как установить?", "Скачиваешь лаунчер, запускаешь - он сам ставит Minecraft, Fabric и клиент. Ничего руками кидать не надо."],
   ["Что будет, когда бета закончится?", "Вернёшься на бесплатную версию, настройки останутся. Продлить можно когда угодно."],
   ["Меня забанят?", "На многих серверах любые модификации запрещены. Перед игрой почитай правила сервера."],
   ["Что-то не работает", `Пиши в Telegram ${CONFIG.tgHandle} и приложи скриншот. Отвечает человек, обычно быстро.`],
@@ -698,7 +686,7 @@ function cabinet(tab = "overview") {
 
   const dlCard = (title) => `
     <article class="glass g-card">
-      <div class="g-top"><span class="g-label">${title}</span><span class="g-hint">Fabric ${CONFIG.version}</span></div>
+      <div class="g-top"><span class="g-label">${title}</span><span class="g-hint">${CONFIG.version} <em class="dim">· ${CONFIG.versionNext} скоро</em></span></div>
       <div class="g-rows">
         ${dlRow(`${CONFIG.name} Free`, "Стабильная сборка", true)}
         ${dlRow(`${CONFIG.name} Beta`, beta ? "Свежая сборка" : "Для подписчиков", beta)}
@@ -744,11 +732,12 @@ function cabinet(tab = "overview") {
       <div class="g-grid">
         ${dlCard("Сборки")}
         <article class="glass g-card">
-          <div class="g-top"><span class="g-label">Установка</span></div>
+          <div class="g-top"><span class="g-label">Лаунчер</span></div>
+          <p class="g-note" style="margin-top:0">Один файл. Сам ставит Minecraft, Fabric и клиент, сам обновляет версии.</p>
           <ol class="g-steps">
-            <li><b>1</b>Поставь Fabric Loader</li>
-            <li><b>2</b>Положи файл в <code>.minecraft/mods</code></li>
-            <li><b>3</b>Меню открывается на правый Shift</li>
+            <li><b>1</b>Скачай и запусти</li>
+            <li><b>2</b>Войди в аккаунт</li>
+            <li><b>3</b>Жми «Играть»</li>
           </ol>
         </article>
       </div>`,
