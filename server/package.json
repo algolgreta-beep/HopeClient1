@@ -1,0 +1,13 @@
+{
+  "name": "hope-license-server",
+  "version": "1.0.0",
+  "description": "Сервер лицензий и аккаунтов Hope: аккаунты, ключи беты, проверка лицензии клиента.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/index.js",
+    "keys": "node src/genkeys.js"
+  },
+  "dependencies": {}
+}

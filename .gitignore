@@ -1,0 +1,61 @@
+# ===== секреты и данные (НИКОГДА в гит) =====
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+server/data/
+**/data/db.json
+.claude/
+
+# ===== большие генерируемые / кэш / вендоренные =====
+tools/
+run/
+mappings/
+shiza-deobf/
+deltatone-source/
+.gradle/
+.gradle-recorder/
+build/
+bin/
+**/build/
+**/node_modules/
+
+# VMProtect SDK — бинарники не редистрибутируем (копируются из установки VMProtect)
+native/third_party/vmprotect/*.dll
+native/third_party/vmprotect/*.lib
+
+# ===== артефакты сборки =====
+*.obj
+*.o
+*.class
+*.dll
+*.exe
+*.lib
+*.exp
+*.map
+*.pdb
+*.ipdb
+*.iobj
+
+# ===== IDE / ОС / логи =====
+.idea/
+.vscode/
+*.iml
+logs/
+*.log
+.DS_Store
+Thumbs.db
+
+# ===== бэкапы и мусор =====
+.backup/
+.removed-*/
+removed-*/
+rotation-backup-*/
+rotation-before-*/
+*-backup-*.java
+*-before-*.java*
+*.bak
+Claude outputs/
+META-INF/

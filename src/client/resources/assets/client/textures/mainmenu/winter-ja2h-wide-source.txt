@@ -1,0 +1,4 @@
+winter-ja2h-wide.png: AI-expanded 16:9 menu adaptation of Minecraft AI - Winter by JA2H
+Original: https://www.deviantart.com/ja2h/art/Minecraft-AI-Winter-999444709
+Original artwork copyright JA2H; generated adaptation made for this project.
+Prompt: Extend the snowy pine forest, partly frozen river and icy mountain into a widescreen game menu background; improve clarity and lighting; no text or UI.

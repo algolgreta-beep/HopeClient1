@@ -1,0 +1,254 @@
+// Сервер лицензий Hope. Node без зависимостей (встроенные http + crypto).
+// Маршруты:
+//   GET  /api/health
+//   POST /api/register        {login,password}              -> {token}
+//   POST /api/login           {login,password}              -> {token}
+//   POST /api/redeem          {token,key}                   -> {ok,betaUntil}
+//   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
+//   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
+import http from 'http';
+import { store } from './store.js';
+import {
+  hashPassword, verifyPassword, signPayload, randomToken, randomBytes,
+  aesGcmEncrypt, hmacSha256Hex, sha256, safeEqual,
+} from './crypto.js';
+
+const PORT = process.env.PORT || 8080;
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
+const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
+const DAY = 86400000;
+
+function send(res, code, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': body.length });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 1 << 16) { req.destroy(); return; } // тело больше 64 КБ не принимаем
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      try { resolve({ obj: JSON.parse(raw || '{}'), raw }); }
+      catch { resolve({ obj: null, raw }); }
+    });
+    req.on('error', () => resolve({ obj: null, raw: '' }));
+  });
+}
+
+function clientIp(req) {
+  return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+}
+function isLoopback(req) {
+  const a = req.socket.remoteAddress || '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+// ---- простой рейт-лимит в памяти: не больше `max` запросов за `windowMs` на (ip+маршрут)
+const hits = new Map();
+function rateLimit(req, route, max, windowMs) {
+  const now = Date.now();
+  const key = clientIp(req) + '|' + route;
+  const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  arr.push(now);
+  hits.set(key, arr);
+  return arr.length <= max;
+}
+setInterval(() => { // чистка старых записей
+  const now = Date.now();
+  for (const [k, arr] of hits) if (!arr.some((t) => now - t < 3600000)) hits.delete(k);
+}, 600000).unref?.();
+
+function makeKey() {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // без похожих символов, 31 знак
+  const bytes = randomBytes(8);
+  const chunk = (o) => [...bytes.slice(o, o + 4)].map((b) => abc[b % abc.length]).join('');
+  return `HOPE-${chunk(0)}-${chunk(4)}`;
+}
+
+const routes = {
+  'GET /api/health': (req, res) => send(res, 200, { ok: true, time: Date.now() }),
+
+  'POST /api/register': async (req, res, body) => {
+    if (!rateLimit(req, 'register', 10, 3600000)) return send(res, 429, { error: 'слишком часто' });
+    const login = (body.login || '').trim();
+    const password = body.password || '';
+    if (!/^\w{3,16}$/.test(login)) return send(res, 400, { error: 'логин 3-16 символов' });
+    if (password.length < 6) return send(res, 400, { error: 'пароль минимум 6 символов' });
+    const users = store.users();
+    if (users[login.toLowerCase()]) return send(res, 409, { error: 'логин занят' });
+    const { salt, hash } = hashPassword(password);
+    const token = randomToken();
+    users[login.toLowerCase()] = { login, salt, hash, token, createdAt: Date.now(), betaUntil: 0, banned: false };
+    store.saveSoon();
+    send(res, 200, { token, login });
+  },
+
+  'POST /api/login': async (req, res, body) => {
+    if (!rateLimit(req, 'login', 8, 300000)) return send(res, 429, { error: 'слишком много попыток, подожди' });
+    const u = store.users()[(body.login || '').trim().toLowerCase()];
+    if (!u || !verifyPassword(body.password || '', u.salt, u.hash))
+      return send(res, 401, { error: 'неверный логин или пароль' });
+    if (u.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
+    u.token = randomToken();
+    store.saveSoon();
+    send(res, 200, { token: u.token, login: u.login, betaUntil: u.betaUntil || 0 });
+  },
+
+  'POST /api/redeem': async (req, res, body) => {
+    if (!rateLimit(req, 'redeem', 20, 3600000)) return send(res, 429, { error: 'слишком часто' });
+    const u = Object.values(store.users()).find((x) => x.token && safeEqual(x.token, body.token || ''));
+    if (!u) return send(res, 401, { error: 'нужен вход' });
+    if (u.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
+    const k = store.keys()[body.key];
+    if (!k) return send(res, 404, { error: 'ключ не найден' });
+    if (k.redeemedBy) return send(res, 409, { error: 'ключ уже использован' });
+    const base = Math.max(Date.now(), u.betaUntil || 0);
+    u.betaUntil = base + k.days * DAY;
+    k.redeemedBy = u.login; // ключ закрепляется за аккаунтом
+    k.redeemedAt = Date.now();
+    store.save();
+    send(res, 200, { ok: true, betaUntil: u.betaUntil });
+  },
+
+  'POST /api/admin/keygen': async (req, res, body) => {
+    // с дефолтным токеном админка доступна только с локальной машины
+    if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
+    if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+    const days = Math.max(1, Math.min(3650, parseInt(body.days, 10) || 90));
+    const count = Math.max(1, Math.min(500, parseInt(body.count, 10) || 1));
+    const made = [];
+    for (let i = 0; i < count; i++) {
+      let code; do { code = makeKey(); } while (store.keys()[code]);
+      store.keys()[code] = { days, createdAt: Date.now() };
+      made.push(code);
+    }
+    store.save();
+    send(res, 200, { keys: made, days });
+  },
+
+  // то, что зовёт hopeguard.dll
+  // Ответ: [подпись RSA 256][длина payload 4 LE][payload JSON][шифртекст AES-GCM].
+  'POST /api/license/native': async (req, res, body, raw) => {
+    if (!rateLimit(req, 'native', 30, 300000)) return send(res, 429, { error: 'слишком часто' });
+    const key = body.key || '';
+    const hwid = body.hwid || '';
+    const nonce = body.nonce || '';
+    if (!key || !hwid || !nonce) return send(res, 400, { error: 'нужны key, hwid, nonce' });
+
+    const k = store.keys()[key];
+    if (!k) return send(res, 403, { error: 'ключ неверный' });
+
+    // обязательная проверка целостности запроса: HMAC сырого тела на ключе sha256(key)
+    const sigHdr = req.headers['x-sig'] || '';
+    const expect = hmacSha256Hex(sha256(Buffer.from(key)), raw);
+    if (!safeEqual(sigHdr, expect)) return send(res, 403, { error: 'подпись запроса неверна' });
+
+    // если ключ закреплён за аккаунтом - аккаунт не должен быть забанен
+    if (k.redeemedBy) {
+      const owner = store.users()[k.redeemedBy.toLowerCase()];
+      if (owner && owner.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
+    }
+
+    const now = Date.now();
+    if (!k.activatedAt) {
+      k.activatedAt = now;
+      k.expiresAt = now + k.days * DAY;
+      k.hwid = hwid;
+      store.save();
+    } else {
+      if (k.hwid && k.hwid !== hwid) return send(res, 403, { error: 'ключ привязан к другой машине' });
+      if (now > k.expiresAt) return send(res, 403, { error: 'лицензия истекла' });
+    }
+
+    // блоб разблокировки - то, без чего клиент не работает (здесь: грант + срок)
+    const blob = Buffer.from(JSON.stringify({ ok: true, key, exp: k.expiresAt, grant: randomToken(16) }));
+    const aes = randomBytes(32);
+    const iv = randomBytes(12);
+    const { ct, tag } = aesGcmEncrypt(aes, iv, blob);
+
+    // nonce клиента возвращаем в ПОДПИСАННОМ payload - привязка ответа к конкретному запросу (анти-реплей)
+    const payload = Buffer.from(JSON.stringify({
+      key, hwid, nonce, exp: k.expiresAt,
+      aes: aes.toString('base64'), iv: iv.toString('base64'), tag: tag.toString('base64'),
+    }));
+    const rsaSig = signPayload(payload); // 256 байт
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32LE(payload.length, 0);
+
+    const out = Buffer.concat([rsaSig, lenBuf, payload, ct]);
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': out.length });
+    res.end(out);
+  },
+
+  // Отчёт hopeguard.dll о нарушении защиты (дамп памяти процесса / отладка / патч).
+  // Тело {key,hwid,reason} подписано тем же HMAC, что и /api/license/native.
+  // По ключу находим аккаунт-владельца и баним его.
+  'POST /api/security/report': async (req, res, body, raw) => {
+    if (!rateLimit(req, 'sec', 30, 300000)) return send(res, 429, { error: 'слишком часто' });
+    const key = body.key || '';
+    const hwid = body.hwid || '';
+    const reason = String(body.reason || '').slice(0, 64);
+    if (!key) return send(res, 400, { error: 'нужен key' });
+
+    const k = store.keys()[key];
+    if (!k) return send(res, 403, { error: 'ключ неверный' });
+
+    const sigHdr = req.headers['x-sig'] || '';
+    const expect = hmacSha256Hex(sha256(Buffer.from(key)), raw);
+    if (!safeEqual(sigHdr, expect)) return send(res, 403, { error: 'подпись запроса неверна' });
+
+    const label = ({ 'memory-dump': 'Дамп памяти процесса', dump: 'Дамп памяти процесса',
+      debugger: 'Отладка клиента', tamper: 'Патч защиты' })[reason] || 'Взлом защиты';
+
+    // помечаем ключ и баним владельца (если ключ уже закреплён за аккаунтом)
+    k.flagged = true;
+    k.flagReason = reason || 'security';
+    k.flaggedAt = Date.now();
+    if (hwid) k.flagHwid = hwid;
+    if (k.redeemedBy) {
+      const owner = store.users()[k.redeemedBy.toLowerCase()];
+      if (owner && !owner.banned) {
+        owner.banned = true;
+        owner.banReason = label;
+        owner.bannedAt = Date.now();
+      }
+    }
+    store.save();
+    send(res, 200, { ok: true });
+  },
+
+  // Сайт спрашивает статус бана по логину (аккаунты у сайта и сервера — по логину).
+  'GET /api/ban-status': async (req, res) => {
+    if (!rateLimit(req, 'banstatus', 60, 300000)) return send(res, 429, { error: 'слишком часто' });
+    const login = (new URL(req.url, 'http://x').searchParams.get('login') || '').trim().toLowerCase();
+    const u = login && store.users()[login];
+    if (!u || !u.banned) return send(res, 200, { banned: false });
+    send(res, 200, { banned: true, reason: u.banReason || '', at: u.bannedAt || 0 });
+  },
+};
+
+const server = http.createServer(async (req, res) => {
+  const url = req.url.split('?')[0];
+  const handler = routes[`${req.method} ${url}`];
+  if (!handler) return send(res, 404, { error: 'не найдено' });
+  let parsed = { obj: {}, raw: '' };
+  if (req.method === 'POST') parsed = await readBody(req);
+  if (req.method === 'POST' && parsed.obj === null) return send(res, 400, { error: 'плохой JSON' });
+  try {
+    await handler(req, res, parsed.obj || {}, parsed.raw);
+  } catch (e) {
+    send(res, 500, { error: String(e && e.message || e) });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`сервер лицензий Hope на :${PORT}, данные в ${store.dataDir}`);
+  if (ADMIN_IS_DEFAULT) console.log('ВНИМАНИЕ: ADMIN_TOKEN по умолчанию - keygen работает только с localhost. Задай свой ADMIN_TOKEN на проде.');
+});

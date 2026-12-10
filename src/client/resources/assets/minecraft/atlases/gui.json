@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "type": "minecraft:single",
+      "resource": "client:menu/logo",
+      "sprite": "client:globals/winter"
+    }
+  ]
+}

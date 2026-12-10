@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "dev.wtfpolar.effects.pulse.mixin",
+  "client": [
+    "EntityRenderDispatcherMixin",
+    "ClientPacketListenerMixin",
+    "ShahedLegacyRenderMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

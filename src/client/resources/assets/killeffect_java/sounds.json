@@ -1,0 +1,27 @@
+{
+  "kill.sever": {
+    "sounds": [
+      "killeffect_java:kill/sever"
+    ]
+  },
+  "kill.prison_open": {
+    "sounds": [
+      "killeffect_java:kill/prison_open"
+    ]
+  },
+  "kill.prison_close": {
+    "sounds": [
+      "killeffect_java:kill/prison_close"
+    ]
+  },
+  "kill.shahed_left": {
+    "sounds": [
+      "killeffect_java:kill/shahed_left"
+    ]
+  },
+  "kill.shahed_right": {
+    "sounds": [
+      "killeffect_java:kill/shahed_right"
+    ]
+  }
+}

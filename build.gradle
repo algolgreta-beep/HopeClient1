@@ -1,0 +1,251 @@
+plugins {
+    id 'fabric-loom' version '1.15.5'
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = providers.gradleProperty('compatibilityBuild').isPresent() ? 'cleint-compatibility' :
+            providers.gradleProperty('stableProtectedBuild').isPresent() ? 'cleint-stable' : project.archives_base_name
+}
+
+tasks.matching { it.name == 'processClientResources' }.configureEach {
+    def compatibilityBuild = providers.gradleProperty('compatibilityBuild').isPresent()
+    def stableProtectedBuild = providers.gradleProperty('stableProtectedBuild').isPresent()
+    inputs.property('compatibilityBuild', compatibilityBuild)
+    inputs.property('stableProtectedBuild', stableProtectedBuild)
+    doLast {
+        def marker = new File(destinationDir, 'assets/client/compatibility-mode')
+        if (compatibilityBuild || stableProtectedBuild) {
+            marker.parentFile.mkdirs()
+            marker.text = 'Single-watchdog build: duplicate AppleShield watchdog disabled.\n'
+            def descriptor = new File(destinationDir, 'fabric.mod.json')
+            def metadata = new groovy.json.JsonSlurper().parse(descriptor)
+            if (compatibilityBuild) metadata.entrypoints.client.removeAll { it == 'com.polarleak.PolarLeakClient' }
+            descriptor.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(metadata))
+        } else {
+            marker.delete()
+        }
+    }
+}
+
+loom {
+    splitEnvironmentSourceSets()
+    accessWidenerPath = file("src/client/resources/client.accesswidener")
+    mods {
+        "untitled" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+// Старый встроенный AppleTone удалён из исходников.
+// AutoMine и остальные функции теперь используют Baritone друга.
+sourceSets.client.java.exclude 'dev/wtfpolar/module/impl/utils/WardenHelper.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/module/impl/render/Browser.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/module/impl/utils/AutoBuy.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/screen/AutoBuyScreen.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/autobuy/logic/AnLogic.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/autobuy/logic/PlayerLogic.java'
+// Заготовки из чужой кодовой базы (aethereal.* / dev.wtfpolar.core.*) — в сборку не входят.
+sourceSets.client.java.exclude 'aethereal/module/misc/AncientFarmer.java'
+sourceSets.client.java.exclude 'dev/wtfpolar/module/render/AncientXray.java'
+
+fabricApi {
+    configureDataGeneration {
+        client = true
+    }
+}
+
+repositories {
+    // Maven Central для внешних библиотек.
+    mavenCentral()
+    
+    // Сначала плоские jar из libs/, потом Maven Central
+    ivy {
+        name = 'localLibs'
+        url = uri('libs')
+        patternLayout {
+            artifact '[artifact]-[revision](-[classifier]).[ext]'
+        }
+        metadataSources {
+            artifact()
+        }
+    }
+    // Baritone берётся из META-INF/jars в корне проекта (см. gradle.properties: baritone_dir)
+    ivy {
+        name = 'tlauncherBaritone'
+        url = uri(project.baritone_dir)
+        patternLayout {
+            artifact project.baritone_jar
+        }
+        metadataSources {
+            artifact()
+        }
+        content {
+            includeGroup 'baritone'
+        }
+    }
+}
+
+// --- вложенные библиотеки Baritone (nether-pathfinder) для dev-запуска ---
+// В runClient Loom не разворачивает META-INF/jars у вложенного мода, из-за чего Baritone
+// падает с NoClassDefFoundError: dev/babbaj/pathfinder/NetherPathfinder.
+// Поэтому вытаскиваем вложенные jar'ы прямо из подключённого BARITONE-FREELOOK.jar
+// в build/baritone-deps. Отдельных копий в libs/ не держим: версия всегда ровно та,
+// что лежит внутри этого jar'а.
+def baritoneJarFile = file("${project.baritone_dir}/${project.baritone_jar}")
+def devDepsDir = file('.gradle/baritone-deps')
+def devNestedJars = []
+
+// --- инвалидация remap-кеша Loom при смене файла Baritone ---
+// Loom кеширует ремап по имени артефакта, а не по содержимому: после пересборки
+// баритона (имя файла то же) компиляция и runClient продолжали видеть старый jar.
+// Сравниваем SHA-256 и при изменении чистим кеш, чтобы Loom ремапнул свежий файл.
+// Loom manages remapping; never delete caches used by a running client.
+if (baritoneJarFile.exists()) {
+    devDepsDir.mkdirs()
+    def baritoneZip = new java.util.zip.ZipFile(baritoneJarFile)
+    try {
+        baritoneZip.entries().each { entry ->
+            if (entry.name.startsWith('META-INF/jars/') && entry.name.endsWith('.jar')) {
+                def out = new File(devDepsDir, entry.name.substring('META-INF/jars/'.length()))
+                if (!out.exists() || out.length() != entry.size) {
+                    baritoneZip.getInputStream(entry).withStream { input ->
+                        out.withOutputStream { output -> output << input }
+                    }
+                }
+                devNestedJars << out
+            }
+        }
+    } finally {
+        baritoneZip.close()
+    }
+} else {
+    logger.warn("Baritone jar не найден: ${baritoneJarFile}")
+}
+
+
+def bundleLibsInJar = true
+
+// Восстановленная сборка Baritone друга для Fabric 1.21.11.
+// Nether Pathfinder 1.6 уже находится внутри её JAR.
+def mediaPlayerInfo = "dev.redstones.mediaplayerinfo:media-player-info:${media_player_info_version}"
+def geckoLib = "software.bernie.geckolib:geckolib-fabric:${geckolib_version}"
+
+def var = dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    implementation 'org.projectlombok:lombok:1.18.34'
+    annotationProcessor 'org.projectlombok:lombok:1.18.34'
+
+    // Экран с YouTube (.ecran): декодирование видео через VLC
+    implementation "uk.co.caprica:vlcj:4.8.3"
+
+    // Baritone берётся из baritone_dir/baritone_jar (см. gradle.properties) и вкладывается
+    // в релизный jar как META-INF/jars. Внутри него уже лежит nether-pathfinder-1.6.
+    // Версия = имя файла из baritone_jar: при смене jar Gradle сам пере-резолвит
+    // зависимость и Loom пере-ремапит её (кэш ключуется версией), без --refresh-dependencies.
+    // Баритон теперь отдельным модом в mods/ (aethereal-1.21.11.jar), внутрь клиента не вкладываем.
+    modImplementation include("baritone:baritone-freelook:${project.baritone_jar}")
+
+    // Вложенные библиотеки Baritone (nether-pathfinder) — только для dev-запуска.
+    // В релизный jar не попадают: Fabric Loader сам грузит их из вложенного Baritone.
+    devNestedJars.each { modLocalRuntime files(it) }
+    modImplementation include('local.apple:holdmyitems-apple:5.1.1')
+    // Sodium вшит в клиент: у игроков он грузится автоматически (буст FPS на слабых ПК).
+    // Только include — в dev-запуске Sodium уже лежит в run/mods.
+    include('local.apple:sodium:0.8.14')
+    // Loom does not expand HMI's nested LuaJ dependency for development runs.
+    modLocalRuntime files('libs/luaj-jse-3.0.1-hmi.jar')
+
+    if (bundleLibsInJar) {
+        modImplementation include(mediaPlayerInfo)
+        modImplementation include(geckoLib)
+    } else {
+        compileOnly mediaPlayerInfo
+        compileOnly geckoLib
+
+        modLocalRuntime mediaPlayerInfo
+        modLocalRuntime geckoLib
+    }
+}
+var
+
+tasks.register('copyRuntimeLibs', Copy) {
+    group = 'build'
+    description = 'Копирует vendored-либы в build/libs/ (только bundle_libs_in_jar=false)'
+    onlyIf { !bundleLibsInJar }
+    from("libs/media-player-info-${media_player_info_version}.jar")
+    from("libs/geckolib-fabric-${geckolib_version}.jar")
+    into(layout.buildDirectory.dir('libs'))
+}
+
+tasks.register('copyModRuntimeToMods', Copy) {
+    group = 'build'
+    description = 'Копирует modLocalRuntime в mods/ (только bundle_libs_in_jar=false)'
+    onlyIf { !bundleLibsInJar }
+    from(configurations.modLocalRuntime)
+    into('mods')
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+}
+
+if (!bundleLibsInJar) {
+    tasks.named('build') {
+        dependsOn 'copyRuntimeLibs'
+    }
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_version", project.minecraft_version
+    inputs.property "loader_version", project.loader_version
+    filteringCharset "UTF-8"
+
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version,
+                "minecraft_version": project.minecraft_version,
+                "loader_version": project.loader_version
+    }
+}
+
+def targetJavaVersion = 21
+tasks.withType(JavaCompile).configureEach {
+    it.options.encoding = "UTF-8"
+    it.options.compilerArgs += ["-Xmaxerrs", "2000"]
+    if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
+        it.options.release.set(targetJavaVersion)
+    }
+}
+
+java {
+    def javaVersion = JavaVersion.toVersion(targetJavaVersion)
+    if (JavaVersion.current() < javaVersion) {
+        toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+    withSourcesJar()
+}
+
+jar {
+    from("LICENSE") {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = project.archives_base_name
+            from components.java
+        }
+    }
+    repositories {
+    }
+}
+

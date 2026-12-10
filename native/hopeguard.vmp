@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Проект VMProtect для hopeguard.dll.
+     Вход  -> build\hopeguard.raw.dll (собрана build-vmp.bat с /DGUARD_VMP и маркерами).
+     Выход -> build\hopeguard.dll (упакованная, её и грузит клиент).
+     Маркеры SDK (VMProtectBeginUltra/Mutation в guard.cpp) упаковщик находит и
+     виртуализирует сам. Options/CompressionMode задают глобальную защиту: упаковка,
+     защита памяти/импорта, детект отладчика. Точные галочки можно сверить, открыв
+     этот файл в VMProtect.exe (File -> Open). -->
+<Document>
+	<Protection InputFileName="build\hopeguard.raw.dll" Options="5064" CheckKernelDebugger="true" CompressionMode="1" VMCodeSectionName=".vmp0" VMExecutorCount="2" LicenseDataFileName="" OutputFileName="build\hopeguard.dll" WaterMarkName="" RunParameters="">
+		<Folders/>
+		<Procedures>
+			<Procedure MapAddress="VMProtectMarker &quot;hope_rsa_verify&quot;" IncludedInCompilation="true" Options="8193" CompilationType="2"/>
+			<Procedure MapAddress="VMProtectMarker &quot;hope_aesgcm&quot;" IncludedInCompilation="true" Options="1" CompilationType="1"/>
+			<Procedure MapAddress="VMProtectMarker &quot;hope_hwid&quot;" IncludedInCompilation="true" Options="1" CompilationType="1"/>
+		</Procedures>
+	</Protection>
+	<DLLBox/>
+	<Script IncludedInCompilation="true"></Script>
+</Document>

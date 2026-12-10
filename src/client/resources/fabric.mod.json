@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "white",
+  "version": "1.0",
+  "name": "Apple",
+  "description": "Apple client",
+  "authors": [
+    "@apple_dev && @z0fill"
+  ],
+  "contact": {
+    "homepage": "",
+    "issues": ""
+  },
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.wtfpolar.Client",
+      "com.polarleak.PolarLeakClient"
+    ]
+  },
+  "mixins": [
+    "mixin.json",
+    "apple-pulse.mixins.json"
+  ],
+  "accessWidener": "client.accesswidener",
+  "depends": {
+    "fabricloader": ">=0.18.4",
+    "fabric-api": "*",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "baritone-meteor": "*"
+  },
+  "icon": "assets/client/textures/icon.png"
+}

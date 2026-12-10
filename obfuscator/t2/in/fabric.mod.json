@@ -1,0 +1,1 @@
+{ "entrypoints": { "client": ["dev.wtfpolar.App"] } }

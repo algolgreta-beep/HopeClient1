@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "client:menu/logo.png",
+      "ascent": 8,
+      "height": 10,
+      "chars": [""]
+    }
+  ]
+}

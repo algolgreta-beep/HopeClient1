@@ -1,0 +1,15 @@
+{
+  "providers": [
+    { "type": "bitmap", "file": "client:prefixes/admin.png",      "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/burmalda.png",   "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/dangerous.png",  "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/devstvenik.png", "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/drun.png",       "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/qcold.png",      "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/shade.png",      "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/staff.png",      "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/vozduxan.png",   "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/win.png",        "ascent": 8, "height": 9, "chars": [""] },
+    { "type": "bitmap", "file": "client:prefixes/youtuber.png",   "ascent": 8, "height": 9, "chars": [""] }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "shahed_engine": {
+    "sounds": [
+      {
+        "name": "client:shahed_engine",
+        "attenuation_distance": 64,
+        "stream": false
+      }
+    ]
+  }
+}

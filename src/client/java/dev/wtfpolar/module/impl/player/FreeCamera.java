@@ -1,0 +1,85 @@
+package dev.wtfpolar.module.impl.player;
+
+import dev.wtfpolar.manager.event_impl.*;
+import dev.wtfpolar.manager.event_impl.CameraPositionEvent;
+import dev.wtfpolar.manager.event_impl.EventPacket;
+import dev.wtfpolar.manager.event_impl.InputEvent;
+import dev.wtfpolar.manager.event_impl.MoveEvent;
+import dev.wtfpolar.manager.events.orbit.EventHandler;
+import dev.wtfpolar.module.api.Category;
+import dev.wtfpolar.module.api.Module;
+import dev.wtfpolar.module.api.ModuleInfo;
+import dev.wtfpolar.utils.math.MathUtil;
+import net.minecraft.client.option.Perspective;
+import net.minecraft.network.packet.s2c.play.GameJoinS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRespawnS2CPacket;
+import net.minecraft.util.math.Vec3d;
+
+@ModuleInfo(
+        name = "Free Camera",
+        desc = "Камера свободного палета",
+        category = Category.PLAYER
+)
+public class FreeCamera extends Module {
+
+    public Vec3d pos, prevPos;
+
+    @Override
+    public void onEnable() {
+        prevPos = pos = new Vec3d(mc.getEntityRenderDispatcher().camera.getCameraPos().toVector3f());
+        super.onEnable();
+    }
+
+    @EventHandler
+    public void onPacket(EventPacket e) {
+        switch (e.getPacket()) {
+            case PlayerRespawnS2CPacket respawn -> setEnabled(false);
+            case GameJoinS2CPacket join -> setEnabled(false);
+            default -> {}
+        }
+    }
+
+    @EventHandler
+    public void onMove(MoveEvent e) {
+
+        e.setMovement(Vec3d.ZERO);
+
+    }
+
+    @EventHandler
+    public void onInput(InputEvent e) {
+        float speed = 1.5F;
+        double[] motion = calculateDirection(e.forward(), e.sideways(), speed);
+
+        prevPos = pos;
+        pos = pos.add(motion[0], e.getInput().jump() ? speed : e.getInput().sneak() ? -speed : 0, motion[1]);
+
+        e.inputNone();
+    }
+
+    public double[] calculateDirection(float forward, float sideways, double distance) {
+        float yaw = mc.player.getYaw();
+        if (forward != 0.0f) {
+            if (sideways > 0.0f) {
+                yaw += (forward > 0.0f) ? -45 : 45;
+            } else if (sideways < 0.0f) {
+                yaw += (forward > 0.0f) ? 45 : -45;
+            }
+            sideways = 0.0f;
+            forward = (forward > 0.0f) ? 1.0f : -1.0f;
+        }
+
+        double sinYaw = Math.sin(Math.toRadians(yaw + 90.0f));
+        double cosYaw = Math.cos(Math.toRadians(yaw + 90.0f));
+        double xMovement = forward * distance * cosYaw + sideways * distance * sinYaw;
+        double zMovement = forward * distance * sinYaw - sideways * distance * cosYaw;
+
+        return new double[]{xMovement, zMovement};
+    }
+    @EventHandler
+    public void onCameraPosition(CameraPositionEvent e) {
+        e.setPos(MathUtil.interpolate(prevPos, pos));
+        mc.options.setPerspective(Perspective.FIRST_PERSON);
+    }
+
+}

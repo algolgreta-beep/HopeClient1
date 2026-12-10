@@ -1,0 +1,14 @@
+Delta: eight original WAV resources, copied without transcoding from
+assets/delta/sounds/{enable,disable,enable1,disable1,enable2,disable2,enable3,disable3}.wav.
+
+Arbuz: assets/arbuzhack/sounds/enable.mp3 and close.mp3 from arbuzhack.jar,
+decoded to PCM16 WAV without normalization, trimming or sample-rate changes.
+Source SHA256:
+enable.mp3: 86d967f2c46c458c37e7b5ec8bdb0734ca630f5b9a5df7870c716e5ac11b102b
+close.mp3: 44c077ce28a0a48cec29da204beb627fd17140e5bde1f92dbaecf3d478bddda6f
+
+The referenced Arbuz open.mp3, disable.mp3 and module_hover.mp3 were absent;
+they are not exposed as selectable sounds. No hit-specific audio was found.
+
+Playback preloads these WAV files once as stereo PCM for a persistent, small-buffer
+UI audio output. No files or audio devices are reopened on individual clicks.

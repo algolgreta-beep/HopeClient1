@@ -1,0 +1,18 @@
+{
+  "snow.wind": {
+    "sounds": [
+      {
+        "name": "appleclient:snow/wind",
+        "stream": true
+      }
+    ]
+  },
+  "snow.step": {
+    "sounds": [
+      "appleclient:snow/step1",
+      "appleclient:snow/step2",
+      "appleclient:snow/step3",
+      "appleclient:snow/step4"
+    ]
+  }
+}
