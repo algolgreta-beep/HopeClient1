@@ -6,6 +6,7 @@
 .env
 .env.*
 backend/data/
+/data/
 **/data/db.json
 .claude/
 

@@ -1,12 +1,14 @@
 // Сервер лицензий Hope. Node без зависимостей (встроенные http + crypto).
 // Маршруты:
 //   GET  /api/health
-//   POST /api/register        {login,password}              -> {token}
+//   POST /api/register        {login,password}              -> {token}  (1 IP = 1 аккаунт)
 //   POST /api/login           {login,password}              -> {token}
 //   POST /api/redeem          {token,key}                   -> {ok,betaUntil}
 //   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
 //   PUT  /api/admin/launcher  тело = exe    (X-Admin-Token) -> {ok,size}  (заливка файла лаунчера)
 //   GET  /download/launcher   -> сам exe лаунчера (отдаётся с диска, в git не лежит)
+//   PUT  /api/admin/mod/:branch тело = jar  (X-Admin-Token) -> {ok,size}  (заливка мода, branch=free|beta)
+//   GET  /download/mod/:branch -> сам .jar мода (branch=free|beta)
 //   GET  /api/admin/backup    (X-Admin-Token) -> db.json целиком (бэкап базы)
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 import http from 'http';
@@ -23,7 +25,13 @@ const PORT = process.env.PORT || 8080;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
 const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
 const DAY = 86400000;
-const LAUNCHER_FILE = 'Hope.exe';
+
+// Файлы, которые заливаются/раздаются с диска (не через git — большие и приватные).
+const UPLOADS = {
+  launcher: { dir: 'launcher', file: 'Hope.exe' },
+  'mod-free': { dir: 'mods', file: 'hope-free.jar' },
+  'mod-beta': { dir: 'mods', file: 'hope-beta.jar' },
+};
 
 // Папка сайта (frontend). На проде backend отдаёт и сайт, и API — один сервис.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -79,8 +87,16 @@ function readBody(req) {
   });
 }
 
+// Берём ПОСЛЕДНИЙ IP из X-Forwarded-For - это тот, кого видел прокси Railway.
+// Первый (и любой кроме последнего) может вписать сам клиент, поэтому ему верить нельзя
+// (иначе рейт-лимит и "1 IP - 1 аккаунт" ниже обходятся одним заголовком).
 function clientIp(req) {
-  return (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) {
+    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
+  }
+  return req.socket.remoteAddress || '?';
 }
 function isLoopback(req) {
   const a = req.socket.remoteAddress || '';
@@ -120,9 +136,11 @@ const routes = {
     if (password.length < 6) return send(res, 400, { error: 'пароль минимум 6 символов' });
     const users = store.users();
     if (users[login.toLowerCase()]) return send(res, 409, { error: 'логин занят' });
+    const ip = clientIp(req);
+    if (Object.values(users).some((u) => u.ip === ip)) return send(res, 409, { error: 'с этого IP уже есть аккаунт' });
     const { salt, hash } = hashPassword(password);
     const token = randomToken();
-    users[login.toLowerCase()] = { login, salt, hash, token, createdAt: Date.now(), betaUntil: 0, banned: false };
+    users[login.toLowerCase()] = { login, salt, hash, token, createdAt: Date.now(), betaUntil: 0, banned: false, ip };
     store.saveSoon();
     send(res, 200, { token, login });
   },
@@ -285,28 +303,34 @@ const routes = {
   },
 
   // Отдаём файл лаунчера с диска (не из git — exe туда не кладём).
-  'GET /download/launcher': (req, res) => {
-    const file = path.join(store.dataDir, 'launcher', LAUNCHER_FILE);
-    fs.stat(file, (err, st) => {
-      if (err) return send(res, 404, { error: 'лаунчер скоро появится' });
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': st.size,
-        'Content-Disposition': `attachment; filename="${LAUNCHER_FILE}"`,
-      });
-      fs.createReadStream(file).pipe(res);
-    });
-  },
+  'GET /download/launcher': (req, res) => serveUpload(res, 'launcher'),
+  'GET /download/mod/free': (req, res) => serveUpload(res, 'mod-free'),
+  'GET /download/mod/beta': (req, res) => serveUpload(res, 'mod-beta'),
 };
 
-// Заливка exe лаунчера (сырое тело, не JSON) — отдельно от общего роутинга,
+function serveUpload(res, key) {
+  const u = UPLOADS[key];
+  const file = path.join(store.dataDir, u.dir, u.file);
+  fs.stat(file, (err, st) => {
+    if (err) return send(res, 404, { error: 'файл скоро появится' });
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': st.size,
+      'Content-Disposition': `attachment; filename="${u.file}"`,
+    });
+    fs.createReadStream(file).pipe(res);
+  });
+}
+
+// Заливка файла (сырое тело, не JSON) — отдельно от общего роутинга,
 // т.к. файл большой и обычный readBody режет тело на 64 КБ.
-function uploadLauncher(req, res) {
+function uploadFile(key, req, res) {
   if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
   if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
-  const dir = path.join(store.dataDir, 'launcher');
+  const u = UPLOADS[key];
+  const dir = path.join(store.dataDir, u.dir);
   fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, LAUNCHER_FILE);
+  const dest = path.join(dir, u.file);
   const tmp = dest + '.' + process.pid + '.tmp';
   const out = fs.createWriteStream(tmp);
   let size = 0;
@@ -328,9 +352,15 @@ function uploadLauncher(req, res) {
   out.on('error', (e) => send(res, 500, { error: String(e.message || e) }));
 }
 
+const UPLOAD_ROUTES = {
+  '/api/admin/launcher': 'launcher',
+  '/api/admin/mod/free': 'mod-free',
+  '/api/admin/mod/beta': 'mod-beta',
+};
+
 const server = http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
-  if (req.method === 'PUT' && url === '/api/admin/launcher') return uploadLauncher(req, res);
+  if (req.method === 'PUT' && UPLOAD_ROUTES[url]) return uploadFile(UPLOAD_ROUTES[url], req, res);
   const handler = routes[`${req.method} ${url}`];
   if (!handler) {
     if (req.method === 'GET' && !url.startsWith('/api/')) return serveStatic(res, url);

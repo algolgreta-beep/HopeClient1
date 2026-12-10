@@ -676,11 +676,11 @@ function cabinet(tab = "overview") {
       </div>
     </article>`;
 
-  const dlRow = (name, sub, ok) => `
+  const dlRow = (name, sub, ok, href) => `
     <div class="g-row">
       <span class="g-ico">${I.box}</span>
       <div class="g-row-main"><b>${name}</b><small>${sub}</small></div>
-      ${ok ? `<a class="btn btn-ghost btn-small" href="${CONFIG.download}" data-download>${I.down} Скачать</a>`
+      ${ok ? `<a class="btn btn-ghost btn-small" href="${href}">${I.down} Скачать</a>`
            : `<span class="rc-lock">${I.lock} нужна бета</span>`}
     </div>`;
 
@@ -688,8 +688,8 @@ function cabinet(tab = "overview") {
     <article class="glass g-card">
       <div class="g-top"><span class="g-label">${title}</span><span class="g-hint">${CONFIG.version} <em class="dim">· ${CONFIG.versionNext} скоро</em></span></div>
       <div class="g-rows">
-        ${dlRow(`${CONFIG.name} Free`, "Стабильная сборка", true)}
-        ${dlRow(`${CONFIG.name} Beta`, beta ? "Свежая сборка" : "Для подписчиков", beta)}
+        ${dlRow(`${CONFIG.name} Free`, "Файл мода (.jar)", true, "/download/mod/free")}
+        ${dlRow(`${CONFIG.name} Beta`, beta ? "Файл мода (.jar)" : "Для подписчиков", beta, "/download/mod/beta")}
       </div>
     </article>`;
 
@@ -971,18 +971,24 @@ function secLogs() {
     </div>`;
 }
 
+const UPLOAD_SLOTS = [
+  { id: "launcher", title: "Лаунчер", hint: "Файл, который отдаётся по кнопке «Скачать» на сайте (/download/launcher).", accept: ".exe" },
+  { id: "mod-free", title: "Мод Free", hint: "Файл для кнопки «Скачать» у Hope Free в кабинете (/download/mod/free).", accept: ".jar" },
+  { id: "mod-beta", title: "Мод Beta", hint: "Файл для кнопки «Скачать» у Hope Beta в кабинете (/download/mod/beta).", accept: ".jar" },
+];
+
 function secLauncher() {
   const token = localStorage.getItem("hope.adminToken") || "";
-  return `
-    <form class="adm2-card reveal adm2-settings" id="launcher-form" novalidate>
-      <h4 class="sec-t" style="margin-top:0">Лаунчер</h4>
-      <p class="dim" style="font-size:13px;margin:0 0 14px">Файл, который отдаётся по кнопке «Скачать» на сайте (/download/launcher). Заливается прямо на сервер, в код не попадает.</p>
+  return UPLOAD_SLOTS.map((s) => `
+    <form class="adm2-card reveal adm2-settings" id="upload-${s.id}" data-endpoint="/api/admin/${s.id === "launcher" ? "launcher" : "mod/" + s.id.slice(4)}" novalidate>
+      <h4 class="sec-t" style="margin-top:0">${s.title}</h4>
+      <p class="dim" style="font-size:13px;margin:0 0 14px">${s.hint} Заливается прямо на сервер, в код не попадает.</p>
       <label class="lbl">Admin-токен сервера (ADMIN_TOKEN в Railway)<input class="field" name="token" type="password" value="${esc(token)}" autocomplete="off" spellcheck="false"></label>
-      <label class="lbl">Файл лаунчера<input class="field" name="file" type="file" accept=".exe"></label>
+      <label class="lbl">Файл<input class="field" name="file" type="file" accept="${s.accept}"></label>
       <p class="form-error" role="alert"></p>
-      <p class="dim" id="launcher-progress" style="font-size:13px;min-height:18px"></p>
+      <p class="dim upload-progress" style="font-size:13px;min-height:18px"></p>
       <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Залить на сервер</button>
-    </form>`;
+    </form>`).join("");
 }
 
 function secSettings() {
@@ -1435,33 +1441,34 @@ function enhance() {
     render();
   });
 
-  const launcherForm = document.getElementById("launcher-form");
-  launcherForm?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const f = launcherForm;
-    const errEl = f.querySelector(".form-error");
-    const progEl = document.getElementById("launcher-progress");
-    const token = f.token.value.trim();
-    const file = f.file.files[0];
-    errEl.textContent = "";
-    if (!token) { errEl.textContent = "Введи admin-токен"; return; }
-    if (!file) { errEl.textContent = "Выбери файл"; return; }
-    localStorage.setItem("hope.adminToken", token);
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", (CONFIG.api || "") + "/api/admin/launcher");
-    xhr.setRequestHeader("X-Admin-Token", token);
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) progEl.textContent = `Заливаю: ${Math.round((ev.loaded / ev.total) * 100)}%`;
-    };
-    xhr.onload = () => {
-      progEl.textContent = "";
-      if (xhr.status === 200) { toast("Лаунчер залит на сервер"); f.file.value = ""; return; }
-      try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
-      catch { errEl.textContent = `Ошибка ${xhr.status}`; }
-    };
-    xhr.onerror = () => { progEl.textContent = ""; errEl.textContent = "Не получилось соединиться с сервером"; };
-    progEl.textContent = "Заливаю: 0%";
-    xhr.send(file);
+  UPLOAD_SLOTS.forEach((s) => {
+    const f = document.getElementById(`upload-${s.id}`);
+    f?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const errEl = f.querySelector(".form-error");
+      const progEl = f.querySelector(".upload-progress");
+      const token = f.token.value.trim();
+      const file = f.file.files[0];
+      errEl.textContent = "";
+      if (!token) { errEl.textContent = "Введи admin-токен"; return; }
+      if (!file) { errEl.textContent = "Выбери файл"; return; }
+      localStorage.setItem("hope.adminToken", token);
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", (CONFIG.api || "") + f.dataset.endpoint);
+      xhr.setRequestHeader("X-Admin-Token", token);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) progEl.textContent = `Заливаю: ${Math.round((ev.loaded / ev.total) * 100)}%`;
+      };
+      xhr.onload = () => {
+        progEl.textContent = "";
+        if (xhr.status === 200) { toast(`${s.title}: залито на сервер`); f.file.value = ""; return; }
+        try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
+        catch { errEl.textContent = `Ошибка ${xhr.status}`; }
+      };
+      xhr.onerror = () => { progEl.textContent = ""; errEl.textContent = "Не получилось соединиться с сервером"; };
+      progEl.textContent = "Заливаю: 0%";
+      xhr.send(file);
+    });
   });
 
   document.getElementById("backup-btn")?.addEventListener("click", async () => {
