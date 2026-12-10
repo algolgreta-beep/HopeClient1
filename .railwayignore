@@ -1,0 +1,57 @@
+# Railway деплоит только сайт (frontend) + сервер (backend).
+# Всё, что ниже, на Railway не нужно — чтобы railpack не пытался собирать клиент.
+
+node_modules/
+frontend/node_modules/
+backend/node_modules/
+backend/data/
+.git/
+*.log
+
+# Minecraft-клиент (Fabric-мод) — к сайту отношения не имеет
+/src/
+/native/
+/obfuscator/
+/plugins/
+/config/
+/gradle/
+/gradlew
+/gradlew.bat
+/build.gradle
+/settings.gradle
+/gradle.properties
+/build/
+/.gradle/
+/.gradle-recorder/
+/libs/
+/run/
+/mappings/
+/META-INF/
+/tools/
+/shiza-deobf/
+/deltatone-source/
+
+# бэкапы и мусор
+/.backup/
+/.removed-aim/
+/.removed-neuro/
+removed-*/
+rotation-backup-*/
+rotation-before-*/
+*-backup-*.java
+*-before-*.java*
+*.bak
+Claude outputs/
+
+# бинари и секреты
+*.exe
+*.dll
+*.obj
+*.res
+*.pak
+*.jar
+*.zip
+*.7z
+*.db
+*.pem
+*.key

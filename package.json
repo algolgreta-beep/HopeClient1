@@ -1,0 +1,11 @@
+{
+  "name": "hope-site",
+  "private": true,
+  "type": "module",
+  "description": "Сайт Hope (frontend) + сервер лицензий (backend) — один сервис на Railway.",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "echo статический сайт, сборка не нужна",
+    "start": "node backend/src/index.js"
+  }
+}

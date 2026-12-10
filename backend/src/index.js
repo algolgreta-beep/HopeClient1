@@ -7,6 +7,9 @@
 //   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { store } from './store.js';
 import {
   hashPassword, verifyPassword, signPayload, randomToken, randomBytes,
@@ -17,6 +20,36 @@ const PORT = process.env.PORT || 8080;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
 const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
 const DAY = 86400000;
+
+// Папка сайта (frontend). На проде backend отдаёт и сайт, и API — один сервис.
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SITE_DIR = process.env.SITE_DIR || path.join(__dirname, '..', '..', 'frontend');
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.map': 'application/json',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+};
+function serveStatic(res, urlPath) {
+  let rel = decodeURIComponent(urlPath);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const full = path.join(SITE_DIR, path.normalize(rel));
+  if (!full.startsWith(SITE_DIR)) return send(res, 403, { error: 'нет' }); // защита от ../
+  fs.readFile(full, (err, data) => {
+    if (err) { // неизвестный путь -> index.html (на случай роутинга сайта)
+      fs.readFile(path.join(SITE_DIR, 'index.html'), (e2, idx) => {
+        if (e2) return send(res, 404, { error: 'не найдено' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': idx.length });
+        res.end(idx);
+      });
+      return;
+    }
+    const ct = MIME[path.extname(full).toLowerCase()] || 'application/octet-stream';
+    res.writeHead(200, { 'Content-Type': ct, 'Content-Length': data.length });
+    res.end(data);
+  });
+}
 
 function send(res, code, obj) {
   const body = Buffer.from(JSON.stringify(obj));
@@ -237,7 +270,10 @@ const routes = {
 const server = http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
   const handler = routes[`${req.method} ${url}`];
-  if (!handler) return send(res, 404, { error: 'не найдено' });
+  if (!handler) {
+    if (req.method === 'GET' && !url.startsWith('/api/')) return serveStatic(res, url);
+    return send(res, 404, { error: 'не найдено' });
+  }
   let parsed = { obj: {}, raw: '' };
   if (req.method === 'POST') parsed = await readBody(req);
   if (req.method === 'POST' && parsed.obj === null) return send(res, 400, { error: 'плохой JSON' });

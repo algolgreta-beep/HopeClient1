@@ -5,7 +5,7 @@
 *.pfx
 .env
 .env.*
-server/data/
+backend/data/
 **/data/db.json
 .claude/
 
