@@ -978,12 +978,10 @@ const UPLOAD_SLOTS = [
 ];
 
 function secLauncher() {
-  const token = localStorage.getItem("hope.adminToken") || "";
   return UPLOAD_SLOTS.map((s) => `
     <form class="adm2-card reveal adm2-settings" id="upload-${s.id}" data-endpoint="/api/admin/${s.id === "launcher" ? "launcher" : "mod/" + s.id.slice(4)}" novalidate>
       <h4 class="sec-t" style="margin-top:0">${s.title}</h4>
       <p class="dim" style="font-size:13px;margin:0 0 14px">${s.hint} Заливается прямо на сервер, в код не попадает.</p>
-      <label class="lbl">Admin-токен сервера (ADMIN_TOKEN в Railway)<input class="field" name="token" type="password" value="${esc(token)}" autocomplete="off" spellcheck="false"></label>
       <label class="lbl">Файл<input class="field" name="file" type="file" accept="${s.accept}"></label>
       <p class="form-error" role="alert"></p>
       <p class="dim upload-progress" style="font-size:13px;min-height:18px"></p>
@@ -1015,10 +1013,35 @@ function secSettings() {
     <div class="adm2-card reveal">
       <h4 class="sec-t" style="margin-top:0">Резервная копия базы</h4>
       <p class="dim" style="font-size:13px;margin:0 0 14px">Скачивает текущую базу (аккаунты, ключи, бета) с сервера одним файлом - пригодится перед любыми рискованными изменениями.</p>
-      <label class="lbl">Admin-токен сервера<input class="field" id="backup-token" type="password" value="${esc(localStorage.getItem("hope.adminToken") || "")}" autocomplete="off" spellcheck="false"></label>
       <p class="form-error" id="backup-error" role="alert"></p>
       <button class="btn btn-ghost btn-small" id="backup-btn" type="button" style="justify-self:start">${I.down} Скачать бэкап</button>
     </div>`;
+}
+
+// Локальная роль "admin" живёт в этом браузере (localStorage) и ничего не доказывает -
+// её может вписать себе любой через консоль. Поэтому саму админку открывает не она,
+// а настоящий вход в аккаунт с role=admin на сервере (пароль + проверка роли в базе
+// при каждом запросе) - подделать это из консоли браузера нельзя.
+// Bearer-токен живёт в sessionStorage - на вкладку/сессию браузера, не навсегда.
+function adminBearer() {
+  return sessionStorage.getItem("hope.adminBearer") || "";
+}
+
+function adminGate() {
+  return `
+  <div class="page page-top">
+    <section style="padding-top:0">
+      <div class="wrap" style="max-width:420px">
+        <div class="section-head"><h2 class="reveal">Админка</h2><p class="lead reveal" style="--i:1">Вход настоящим аккаунтом с правами админа - локальная роль в этом браузере её не заменяет.</p></div>
+        <form class="adm2-card reveal" id="admin-gate-form" novalidate>
+          <label class="lbl">Ник<input class="field" name="login" autocomplete="username" spellcheck="false"></label>
+          <label class="lbl">Пароль<input class="field" name="password" type="password" autocomplete="current-password"></label>
+          <p class="form-error" role="alert"></p>
+          <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Войти</button>
+        </form>
+      </div>
+    </section>
+  </div>`;
 }
 
 function adminPage(section = "overview") {
@@ -1102,7 +1125,7 @@ function resolve() {
     const u = auth.current();
     if (!u || !hasPerm(u, "view")) { location.hash = u ? "#/cabinet" : "#/login"; return null; }
     const sec = path.split("/")[2] || "overview";
-    return { view: () => adminPage(sec), key: "/admin", title: "админка" };
+    return { view: () => (adminBearer() ? adminPage(sec) : adminGate()), key: "/admin", title: "админка" };
   }
   if (path === "/login" || path === "/register") {
     if (auth.current()) { location.hash = "#/cabinet"; return null; }
@@ -1441,27 +1464,48 @@ function enhance() {
     render();
   });
 
+  const gateForm = document.getElementById("admin-gate-form");
+  gateForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = gateForm.querySelector(".form-error");
+    const login = gateForm.login.value.trim();
+    const password = gateForm.password.value;
+    errEl.textContent = "";
+    if (!login || !password) { errEl.textContent = "Введи ник и пароль"; return; }
+    try {
+      const r = await fetch((CONFIG.api || "") + "/api/login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ login, password }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { errEl.textContent = data.error || `Ошибка ${r.status}`; return; }
+      if (data.role !== "admin") { errEl.textContent = "У этого аккаунта нет прав админа"; return; }
+      sessionStorage.setItem("hope.adminBearer", data.token);
+      render();
+    } catch {
+      errEl.textContent = "Не получилось соединиться с сервером";
+    }
+  });
+
   UPLOAD_SLOTS.forEach((s) => {
     const f = document.getElementById(`upload-${s.id}`);
     f?.addEventListener("submit", (e) => {
       e.preventDefault();
       const errEl = f.querySelector(".form-error");
       const progEl = f.querySelector(".upload-progress");
-      const token = f.token.value.trim();
       const file = f.file.files[0];
       errEl.textContent = "";
-      if (!token) { errEl.textContent = "Введи admin-токен"; return; }
       if (!file) { errEl.textContent = "Выбери файл"; return; }
-      localStorage.setItem("hope.adminToken", token);
       const xhr = new XMLHttpRequest();
       xhr.open("PUT", (CONFIG.api || "") + f.dataset.endpoint);
-      xhr.setRequestHeader("X-Admin-Token", token);
+      xhr.setRequestHeader("Authorization", "Bearer " + adminBearer());
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable) progEl.textContent = `Заливаю: ${Math.round((ev.loaded / ev.total) * 100)}%`;
       };
       xhr.onload = () => {
         progEl.textContent = "";
         if (xhr.status === 200) { toast(`${s.title}: залито на сервер`); f.file.value = ""; return; }
+        if (xhr.status === 403) { sessionStorage.removeItem("hope.adminBearer"); render(); return; }
         try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
         catch { errEl.textContent = `Ошибка ${xhr.status}`; }
       };
@@ -1472,14 +1516,11 @@ function enhance() {
   });
 
   document.getElementById("backup-btn")?.addEventListener("click", async () => {
-    const tokenEl = document.getElementById("backup-token");
     const errEl = document.getElementById("backup-error");
-    const token = tokenEl.value.trim();
     errEl.textContent = "";
-    if (!token) { errEl.textContent = "Введи admin-токен"; return; }
-    localStorage.setItem("hope.adminToken", token);
     try {
-      const r = await fetch((CONFIG.api || "") + "/api/admin/backup", { headers: { "X-Admin-Token": token } });
+      const r = await fetch((CONFIG.api || "") + "/api/admin/backup", { headers: { Authorization: "Bearer " + adminBearer() } });
+      if (r.status === 403) { sessionStorage.removeItem("hope.adminBearer"); render(); return; }
       if (!r.ok) {
         let msg = `Ошибка ${r.status}`;
         try { msg = (await r.json()).error || msg; } catch {}

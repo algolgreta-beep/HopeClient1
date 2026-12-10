@@ -8,7 +8,7 @@ const FILE = path.join(DATA_DIR, 'db.json');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const empty = { users: {}, keys: {}, licenses: {}, hwids: {} };
+const empty = { users: {}, keys: {}, licenses: {}, hwids: {}, audit: [] };
 let db = load();
 
 function load() {
@@ -37,6 +37,7 @@ export const store = {
   keys: () => db.keys,
   licenses: () => db.licenses,
   hwids: () => db.hwids,
+  audit: () => db.audit,
   save,
   saveSoon,
   dataDir: DATA_DIR,

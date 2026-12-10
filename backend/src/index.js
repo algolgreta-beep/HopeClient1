@@ -2,14 +2,20 @@
 // Маршруты:
 //   GET  /api/health
 //   POST /api/register        {login,password}              -> {token}  (1 IP = 1 аккаунт)
-//   POST /api/login           {login,password}              -> {token}
+//   POST /api/login           {login,password}              -> {token,role}
 //   POST /api/redeem          {token,key}                   -> {ok,betaUntil}
-//   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
-//   PUT  /api/admin/launcher  тело = exe    (X-Admin-Token) -> {ok,size}  (заливка файла лаунчера)
+//   Админка живёт на реальном аккаунте с role=admin (Bearer <token> из /api/login),
+//   не на общем секрете - его подделать из консоли браузера нельзя, сервер каждый раз
+//   сверяет роль по базе. ADMIN_TOKEN остался только для первого назначения админа.
+//   POST /api/admin/promote   {login}       (X-Admin-Token) -> {ok,role}  (назначить аккаунту role=admin)
+//   POST /api/admin/keygen    {days,count}  (Bearer admin)  -> {keys:[...]}
+//   PUT  /api/admin/launcher  тело = exe    (Bearer admin)  -> {ok,size}  (заливка файла лаунчера)
 //   GET  /download/launcher   -> сам exe лаунчера (отдаётся с диска, в git не лежит)
-//   PUT  /api/admin/mod/:branch тело = jar  (X-Admin-Token) -> {ok,size}  (заливка мода, branch=free|beta)
+//   PUT  /api/admin/mod/:branch тело = jar  (Bearer admin)  -> {ok,size}  (заливка мода, branch=free|beta)
 //   GET  /download/mod/:branch -> сам .jar мода (branch=free|beta)
-//   GET  /api/admin/backup    (X-Admin-Token) -> db.json целиком (бэкап базы)
+//   GET  /api/admin/check     (Bearer admin) -> {ok:true,login} / 403 (проверка сессии для входа в админку сайта)
+//   GET  /api/admin/audit     (Bearer admin) -> {entries:[...]} (журнал действий админов)
+//   GET  /api/admin/backup    (Bearer admin) -> db.json целиком (бэкап базы)
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 //                             (1 HWID - 1 аккаунт: чужой HWID на привязанном ключе -> бан и отказ)
 import http from 'http';
@@ -104,6 +110,25 @@ function isLoopback(req) {
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
+// Настоящий вход в админку: не общий секрет, который можно подсмотреть/угадать,
+// а конкретный аккаунт с паролем и ролью admin, проверяемой на сервере при каждом запросе
+// (как и обычный логин, просто с доп. требованием role === 'admin').
+function requireAdmin(req) {
+  const h = req.headers['authorization'] || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7) : '';
+  if (!token) return null;
+  const u = Object.values(store.users()).find((x) => x.token && safeEqual(x.token, token));
+  if (!u || u.banned || u.role !== 'admin') return null;
+  return u;
+}
+
+function audit(login, action, details = '') {
+  const log = store.audit();
+  log.push({ login, action, details, at: Date.now() });
+  if (log.length > 500) log.splice(0, log.length - 500);
+  store.saveSoon();
+}
+
 // ---- простой рейт-лимит в памяти: не больше `max` запросов за `windowMs` на (ip+маршрут)
 const hits = new Map();
 function rateLimit(req, route, max, windowMs) {
@@ -154,7 +179,22 @@ const routes = {
     if (u.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
     u.token = randomToken();
     store.saveSoon();
-    send(res, 200, { token: u.token, login: u.login, betaUntil: u.betaUntil || 0 });
+    send(res, 200, { token: u.token, login: u.login, betaUntil: u.betaUntil || 0, role: u.role || 'user' });
+  },
+
+  // Бутстрап: назначить аккаунту роль admin. Единственное место, где всё ещё
+  // спрашивается общий ADMIN_TOKEN (из Railway) - дальше вход в саму админку идёт
+  // через обычный логин этого аккаунта, с проверкой role на сервере.
+  'POST /api/admin/promote': async (req, res, body) => {
+    if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
+    if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+    const login = (body.login || '').trim().toLowerCase();
+    const u = store.users()[login];
+    if (!u) return send(res, 404, { error: 'аккаунт не найден' });
+    u.role = 'admin';
+    store.save();
+    audit(u.login, 'promote', 'назначен admin');
+    send(res, 200, { ok: true, login: u.login, role: u.role });
   },
 
   'POST /api/redeem': async (req, res, body) => {
@@ -174,9 +214,8 @@ const routes = {
   },
 
   'POST /api/admin/keygen': async (req, res, body) => {
-    // с дефолтным токеном админка доступна только с локальной машины
-    if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
-    if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+    const admin = requireAdmin(req);
+    if (!admin) return send(res, 403, { error: 'нет доступа' });
     const days = Math.max(1, Math.min(3650, parseInt(body.days, 10) || 90));
     const count = Math.max(1, Math.min(500, parseInt(body.count, 10) || 1));
     const made = [];
@@ -186,6 +225,7 @@ const routes = {
       made.push(code);
     }
     store.save();
+    audit(admin.login, 'keygen', `${count} ключей на ${days} дней`);
     send(res, 200, { keys: made, days });
   },
 
@@ -305,10 +345,27 @@ const routes = {
     send(res, 200, { banned: true, reason: u.banReason || '', at: u.bannedAt || 0 });
   },
 
+  // Проверка сессии: сайт держит за этой проверкой всю админку, чтобы локальная
+  // роль "admin" в localStorage сама по себе ничего не открывала - нужен реальный
+  // аккаунт с паролем и role=admin, подтверждённый сервером.
+  'GET /api/admin/check': (req, res) => {
+    if (!rateLimit(req, 'admincheck', 20, 300000)) return send(res, 429, { error: 'слишком часто' });
+    const admin = requireAdmin(req);
+    if (!admin) return send(res, 403, { error: 'нет доступа' });
+    send(res, 200, { ok: true, login: admin.login });
+  },
+
+  // Журнал действий админов (как было, что сделали).
+  'GET /api/admin/audit': (req, res) => {
+    if (!requireAdmin(req)) return send(res, 403, { error: 'нет доступа' });
+    send(res, 200, { entries: store.audit().slice(-200).reverse() });
+  },
+
   // Бэкап базы: отдаём db.json целиком, чтобы можно было скачать и сохранить снэпшот.
   'GET /api/admin/backup': (req, res) => {
-    if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
-    if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+    const admin = requireAdmin(req);
+    if (!admin) return send(res, 403, { error: 'нет доступа' });
+    audit(admin.login, 'backup', 'скачал бэкап базы');
     const body = Buffer.from(JSON.stringify(store.db, null, 2));
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     res.writeHead(200, {
@@ -342,8 +399,8 @@ function serveUpload(res, key) {
 // Заливка файла (сырое тело, не JSON) — отдельно от общего роутинга,
 // т.к. файл большой и обычный readBody режет тело на 64 КБ.
 function uploadFile(key, req, res) {
-  if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
-  if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+  const admin = requireAdmin(req);
+  if (!admin) return send(res, 403, { error: 'нет доступа' });
   const u = UPLOADS[key];
   const dir = path.join(store.dataDir, u.dir);
   fs.mkdirSync(dir, { recursive: true });
@@ -363,6 +420,7 @@ function uploadFile(key, req, res) {
     if (tooBig) return;
     fs.rename(tmp, dest, (err) => {
       if (err) return send(res, 500, { error: String(err.message || err) });
+      audit(admin.login, 'upload', `${key}: ${u.file} (${size} байт)`);
       send(res, 200, { ok: true, size });
     });
   });
