@@ -803,6 +803,7 @@ const ADMIN_SECTIONS = [
   ["roles", "Роли", "shield", "roles"],
   ["keys", "Ключи", "key", "keys"],
   ["logs", "Логи", "layers", "logs"],
+  ["launcher", "Лаунчер", "down", "settings"],
   ["settings", "Настройки", "cpu", "settings"],
 ];
 const adminState = { q: "", filter: "all", section: "overview", newRole: { name: "", perms: [] } };
@@ -970,6 +971,20 @@ function secLogs() {
     </div>`;
 }
 
+function secLauncher() {
+  const token = localStorage.getItem("hope.adminToken") || "";
+  return `
+    <form class="adm2-card reveal adm2-settings" id="launcher-form" novalidate>
+      <h4 class="sec-t" style="margin-top:0">Лаунчер</h4>
+      <p class="dim" style="font-size:13px;margin:0 0 14px">Файл, который отдаётся по кнопке «Скачать» на сайте (/download/launcher). Заливается прямо на сервер, в код не попадает.</p>
+      <label class="lbl">Admin-токен сервера (ADMIN_TOKEN в Railway)<input class="field" name="token" type="password" value="${esc(token)}" autocomplete="off" spellcheck="false"></label>
+      <label class="lbl">Файл лаунчера<input class="field" name="file" type="file" accept=".exe"></label>
+      <p class="form-error" role="alert"></p>
+      <p class="dim" id="launcher-progress" style="font-size:13px;min-height:18px"></p>
+      <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Залить на сервер</button>
+    </form>`;
+}
+
 function secSettings() {
   const b = CONFIG.beta;
   return `
@@ -999,7 +1014,7 @@ function adminPage(section = "overview") {
   if (!allowed.length) { location.hash = "#/cabinet"; return ""; }
   let active = allowed.find(([id]) => id === section) ? section : allowed[0][0];
   adminState.section = active;
-  const renderers = { overview: secOverview, users: secUsers, roles: secRoles, keys: secKeys, logs: secLogs, settings: secSettings };
+  const renderers = { overview: secOverview, users: secUsers, roles: secRoles, keys: secKeys, logs: secLogs, launcher: secLauncher, settings: secSettings };
   return `
   <div class="page page-top">
     <section style="padding-top:0">
@@ -1411,6 +1426,35 @@ function enhance() {
     localStorage.setItem("hope.config", JSON.stringify(cfg));
     toast("Настройки сохранены");
     render();
+  });
+
+  const launcherForm = document.getElementById("launcher-form");
+  launcherForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = launcherForm;
+    const errEl = f.querySelector(".form-error");
+    const progEl = document.getElementById("launcher-progress");
+    const token = f.token.value.trim();
+    const file = f.file.files[0];
+    errEl.textContent = "";
+    if (!token) { errEl.textContent = "Введи admin-токен"; return; }
+    if (!file) { errEl.textContent = "Выбери файл"; return; }
+    localStorage.setItem("hope.adminToken", token);
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", (CONFIG.api || "") + "/api/admin/launcher");
+    xhr.setRequestHeader("X-Admin-Token", token);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) progEl.textContent = `Заливаю: ${Math.round((ev.loaded / ev.total) * 100)}%`;
+    };
+    xhr.onload = () => {
+      progEl.textContent = "";
+      if (xhr.status === 200) { toast("Лаунчер залит на сервер"); f.file.value = ""; return; }
+      try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
+      catch { errEl.textContent = `Ошибка ${xhr.status}`; }
+    };
+    xhr.onerror = () => { progEl.textContent = ""; errEl.textContent = "Не получилось соединиться с сервером"; };
+    progEl.textContent = "Заливаю: 0%";
+    xhr.send(file);
   });
 
   const keygen = document.getElementById("keygen");
