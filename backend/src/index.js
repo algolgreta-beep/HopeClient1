@@ -11,6 +11,7 @@
 //   GET  /download/mod/:branch -> сам .jar мода (branch=free|beta)
 //   GET  /api/admin/backup    (X-Admin-Token) -> db.json целиком (бэкап базы)
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
+//                             (1 HWID - 1 аккаунт: чужой HWID на привязанном ключе -> бан и отказ)
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -209,6 +210,22 @@ const routes = {
     if (k.redeemedBy) {
       const owner = store.users()[k.redeemedBy.toLowerCase()];
       if (owner && owner.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
+
+      // 1 HWID - 1 аккаунт: этот компьютер уже закреплён за другим ником -> бан и кик
+      const hwids = store.hwids();
+      const bound = hwids[hwid];
+      if (!bound) {
+        hwids[hwid] = { login: k.redeemedBy, boundAt: Date.now() };
+        store.saveSoon();
+      } else if (bound.login.toLowerCase() !== k.redeemedBy.toLowerCase()) {
+        if (owner && !owner.banned) {
+          owner.banned = true;
+          owner.banReason = `HWID уже привязан к аккаунту ${bound.login}`;
+          owner.bannedAt = Date.now();
+          store.save();
+        }
+        return send(res, 403, { error: `Этот компьютер уже привязан к аккаунту ${bound.login}. Зайдите с того ника.` });
+      }
     }
 
     const now = Date.now();
