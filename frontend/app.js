@@ -1005,7 +1005,14 @@ function secSettings() {
       </label>
       <p class="form-error" role="alert"></p>
       <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Сохранить</button>
-    </form>`;
+    </form>
+    <div class="adm2-card reveal">
+      <h4 class="sec-t" style="margin-top:0">Резервная копия базы</h4>
+      <p class="dim" style="font-size:13px;margin:0 0 14px">Скачивает текущую базу (аккаунты, ключи, бета) с сервера одним файлом - пригодится перед любыми рискованными изменениями.</p>
+      <label class="lbl">Admin-токен сервера<input class="field" id="backup-token" type="password" value="${esc(localStorage.getItem("hope.adminToken") || "")}" autocomplete="off" spellcheck="false"></label>
+      <p class="form-error" id="backup-error" role="alert"></p>
+      <button class="btn btn-ghost btn-small" id="backup-btn" type="button" style="justify-self:start">${I.down} Скачать бэкап</button>
+    </div>`;
 }
 
 function adminPage(section = "overview") {
@@ -1455,6 +1462,34 @@ function enhance() {
     xhr.onerror = () => { progEl.textContent = ""; errEl.textContent = "Не получилось соединиться с сервером"; };
     progEl.textContent = "Заливаю: 0%";
     xhr.send(file);
+  });
+
+  document.getElementById("backup-btn")?.addEventListener("click", async () => {
+    const tokenEl = document.getElementById("backup-token");
+    const errEl = document.getElementById("backup-error");
+    const token = tokenEl.value.trim();
+    errEl.textContent = "";
+    if (!token) { errEl.textContent = "Введи admin-токен"; return; }
+    localStorage.setItem("hope.adminToken", token);
+    try {
+      const r = await fetch((CONFIG.api || "") + "/api/admin/backup", { headers: { "X-Admin-Token": token } });
+      if (!r.ok) {
+        let msg = `Ошибка ${r.status}`;
+        try { msg = (await r.json()).error || msg; } catch {}
+        errEl.textContent = msg;
+        return;
+      }
+      const blob = await r.blob();
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `hope-backup-${stamp}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("Бэкап скачан");
+    } catch {
+      errEl.textContent = "Не получилось соединиться с сервером";
+    }
   });
 
   const keygen = document.getElementById("keygen");

@@ -7,6 +7,7 @@
 //   POST /api/admin/keygen    {days,count}  (X-Admin-Token) -> {keys:[...]}
 //   PUT  /api/admin/launcher  тело = exe    (X-Admin-Token) -> {ok,size}  (заливка файла лаунчера)
 //   GET  /download/launcher   -> сам exe лаунчера (отдаётся с диска, в git не лежит)
+//   GET  /api/admin/backup    (X-Admin-Token) -> db.json целиком (бэкап базы)
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 import http from 'http';
 import fs from 'fs';
@@ -267,6 +268,20 @@ const routes = {
     const u = login && store.users()[login];
     if (!u || !u.banned) return send(res, 200, { banned: false });
     send(res, 200, { banned: true, reason: u.banReason || '', at: u.bannedAt || 0 });
+  },
+
+  // Бэкап базы: отдаём db.json целиком, чтобы можно было скачать и сохранить снэпшот.
+  'GET /api/admin/backup': (req, res) => {
+    if (ADMIN_IS_DEFAULT && !isLoopback(req)) return send(res, 403, { error: 'admin отключён: задай ADMIN_TOKEN' });
+    if (!safeEqual(req.headers['x-admin-token'] || '', ADMIN_TOKEN)) return send(res, 403, { error: 'нет доступа' });
+    const body = Buffer.from(JSON.stringify(store.db, null, 2));
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': body.length,
+      'Content-Disposition': `attachment; filename="hope-backup-${stamp}.json"`,
+    });
+    res.end(body);
   },
 
   // Отдаём файл лаунчера с диска (не из git — exe туда не кладём).
