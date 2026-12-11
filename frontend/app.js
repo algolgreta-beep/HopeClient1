@@ -132,10 +132,22 @@ const auth = {
   },
   salt() { return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join(""); },
   async serverLogin(nick, password, register = false, email = '') {
-    const r = await fetch((CONFIG.api || '') + (register ? '/api/register' : '/api/login'), {
+    let r = await fetch((CONFIG.api || '') + (register ? '/api/register' : '/api/login'), {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({login:nick,password})
     });
-    const data = await r.json();
+    let data = await r.json();
+    // An old browser-only account can become a server account after its owner
+    // supplies the original password. Never overwrite an existing server login.
+    if (!register && r.status === 401) {
+      const legacy = this.users()[nick.toLowerCase()];
+      if (legacy?.salt && legacy?.hash && await this.hash(password, legacy.salt) === legacy.hash) {
+        r = await fetch((CONFIG.api || '') + '/api/register', {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({login:nick,password})
+        });
+        data = await r.json();
+        if (r.status === 409) throw new Error('Этот логин уже есть на сервере. Нужен его серверный пароль; старые данные браузера сохранены.');
+      }
+    }
     if (!r.ok) throw new Error(data.error || 'Не удалось войти');
     const users = this.users(), id = data.login.toLowerCase();
     users[id] = {...(users[id] || {}), nick:data.login, email, role:data.role || 'user',
