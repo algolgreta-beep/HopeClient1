@@ -19,6 +19,7 @@
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 //                             (1 HWID - 1 аккаунт: чужой HWID на привязанном ключе -> бан и отказ)
 import http from 'http';
+import { launcherApi } from './launcher.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -438,6 +439,13 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'PUT' && UPLOAD_ROUTES[url]) return uploadFile(UPLOAD_ROUTES[url], req, res);
   const handler = routes[`${req.method} ${url}`];
   if (!handler) {
+    let input = {};
+    if (req.method === 'POST' && url.startsWith('/api/launcher/')) {
+      const parsed = await readBody(req);
+      if (!parsed.obj) return send(res, 400, {error:'Bad JSON'});
+      input = parsed.obj;
+    }
+    if (await launcherApi(req, res, input)) return;
     if (req.method === 'GET' && !url.startsWith('/api/')) return serveStatic(res, url);
     return send(res, 404, { error: 'не найдено' });
   }
