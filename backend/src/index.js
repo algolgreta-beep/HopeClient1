@@ -19,6 +19,7 @@
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 //                             (1 HWID - 1 аккаунт: чужой HWID на привязанном ключе -> бан и отказ)
 import http from 'http';
+import {publicLicenseKey,resourceGrant} from './key-material.js';
 import { launcherApi } from './launcher.js';
 import fs from 'fs';
 import path from 'path';
@@ -172,6 +173,15 @@ const routes = {
     const u = token && Object.values(store.users()).find(x => x.token && safeEqual(x.token, token));
     if (!u || u.banned) return send(res, 401, {error:'Нужен вход'});
     send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0, advent:u.advent || {}});
+  },
+  'GET /api/license/public-key': (req,res) => send(res,200,publicLicenseKey),
+  'GET /download/hopeguard.dll': (req,res) => {
+    const file=path.join(__dirname,'..','native','hopeguard.dll');
+    fs.stat(file,(error,stat)=>{
+      if(error) return send(res,404,{error:'Native DLL is not published'});
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'no-cache'});
+      fs.createReadStream(file).pipe(res);
+    });
   },
   'GET /api/health': (req, res) => send(res, 200, { ok: true, time: Date.now() }),
 
@@ -355,7 +365,7 @@ const routes = {
 
     // блоб разблокировки - то, без чего клиент не работает (здесь: грант + срок)
     if (!k.hwid) k.hwid = hwid;
-    if (!k.grant) k.grant = randomToken(16);
+    k.grant = resourceGrant;
     store.save();
     const blob = Buffer.from(JSON.stringify({ ok: true, key, exp: k.expiresAt, grant: k.grant }));
     const aes = randomBytes(32);
