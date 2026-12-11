@@ -113,6 +113,7 @@ const auth = {
   users() { try { return JSON.parse(localStorage.getItem("hope.users")) || {}; } catch { return {}; } },
   save(users) { localStorage.setItem("hope.users", JSON.stringify(users)); },
   current() {
+    if (!sessionStorage.getItem("hope.accountBearer")) return null;
     const nick = localStorage.getItem("hope.session");
     return nick ? this.users()[nick.toLowerCase()] || null : null;
   },
@@ -130,33 +131,22 @@ const auth = {
     return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
   },
   salt() { return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join(""); },
-  async register(nick, email, password) {
-    const users = this.users();
-    const id = nick.toLowerCase();
-    if (users[id]) throw new Error("Этот логин уже занят");
-    const salt = this.salt();
-    // админка при регистрации НЕ выдаётся: только ники из CONFIG.admins
-    const admin = CONFIG.admins.map((n) => n.toLowerCase()).includes(id);
-    users[id] = {
-      nick, email, salt, hash: await this.hash(password, salt), uid: nextUid(users),
-      role: admin ? "admin" : "user", prefix: admin ? "admin" : "", banned: false,
-      created: Date.now(), betaUntil: 0, hwid: null, avatarSeed: Math.random(),
-      log: [{ t: Date.now(), text: "Аккаунт создан" }],
-    };
+  async serverLogin(nick, password, register = false, email = '') {
+    const r = await fetch((CONFIG.api || '') + (register ? '/api/register' : '/api/login'), {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({login:nick,password})
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'Не удалось войти');
+    const users = this.users(), id = data.login.toLowerCase();
+    users[id] = {...(users[id] || {}), nick:data.login, email, role:data.role || 'user',
+      betaUntil:data.betaUntil || 0, banned:false, created:users[id]?.created || Date.now(),
+      log:users[id]?.log || [], uid:users[id]?.uid || nextUid(users)};
     this.save(users);
-    localStorage.setItem("hope.session", nick);
+    sessionStorage.setItem('hope.accountBearer', data.token);
+    localStorage.setItem('hope.session', data.login);
   },
-  async login(nick, password) {
-    const users = this.users();
-    const u = users[nick.toLowerCase()];
-    if (!u || (await this.hash(password, u.salt)) !== u.hash) throw new Error("Неверный логин или пароль");
-    const ban = (await syncServerBan(u.nick)) || banInfo(u);
-    if (ban) throw new Error(banText(ban) + ". Если это ошибка - напиши в Telegram");
-    u.log.unshift({ t: Date.now(), text: "Вход в кабинет" });
-    u.log = u.log.slice(0, 20);
-    this.save(users);
-    localStorage.setItem("hope.session", u.nick);
-  },
+  async register(nick, email, password) { await this.serverLogin(nick,password,true,email); },
+  async login(nick, password) { await this.serverLogin(nick,password); },
   async changePassword(oldPass, newPass) {
     const users = this.users();
     const u = users[this.current().nick.toLowerCase()];
@@ -166,7 +156,7 @@ const auth = {
     u.log.unshift({ t: Date.now(), text: "Пароль изменён" });
     this.save(users);
   },
-  logout() { localStorage.removeItem("hope.session"); },
+  logout() { localStorage.removeItem("hope.session"); sessionStorage.removeItem("hope.accountBearer"); sessionStorage.removeItem("hope.adminBearer"); },
   isAdmin() { return hasPerm(this.current(), "view"); },
   edit(nick, fn) {
     const users = this.users();
@@ -1018,31 +1008,8 @@ function secSettings() {
     </div>`;
 }
 
-// Локальная роль "admin" живёт в этом браузере (localStorage) и ничего не доказывает -
-// её может вписать себе любой через консоль. Поэтому саму админку открывает не она,
-// а настоящий вход в аккаунт с role=admin на сервере (пароль + проверка роли в базе
-// при каждом запросе) - подделать это из консоли браузера нельзя.
-// Bearer-токен живёт в sessionStorage - на вкладку/сессию браузера, не навсегда.
-function adminBearer() {
-  return sessionStorage.getItem("hope.adminBearer") || "";
-}
-
-function adminGate() {
-  return `
-  <div class="page page-top">
-    <section style="padding-top:0">
-      <div class="wrap" style="max-width:420px">
-        <div class="section-head"><h2 class="reveal">Админка</h2><p class="lead reveal" style="--i:1">Вход настоящим аккаунтом с правами админа - локальная роль в этом браузере её не заменяет.</p></div>
-        <form class="adm2-card reveal" id="admin-gate-form" novalidate>
-          <label class="lbl">Ник<input class="field" name="login" autocomplete="username" spellcheck="false"></label>
-          <label class="lbl">Пароль<input class="field" name="password" type="password" autocomplete="current-password"></label>
-          <p class="form-error" role="alert"></p>
-          <button class="btn btn-light btn-small" type="submit" style="justify-self:start">Войти</button>
-        </form>
-      </div>
-    </section>
-  </div>`;
-}
+// Admin actions use the same server session as the regular account.
+function adminBearer() { return sessionStorage.getItem('hope.accountBearer') || ''; }
 
 function adminPage(section = "overview") {
   const me = auth.current();
@@ -1125,7 +1092,7 @@ function resolve() {
     const u = auth.current();
     if (!u || !hasPerm(u, "view")) { location.hash = u ? "#/cabinet" : "#/login"; return null; }
     const sec = path.split("/")[2] || "overview";
-    return { view: () => (adminBearer() ? adminPage(sec) : adminGate()), key: "/admin", title: "админка" };
+    return { view: () => (adminBearer() ? adminPage(sec) : authPage("login")), key: "/admin", title: "админка" };
   }
   if (path === "/login" || path === "/register") {
     if (auth.current()) { location.hash = "#/cabinet"; return null; }
@@ -1464,29 +1431,6 @@ function enhance() {
     render();
   });
 
-  const gateForm = document.getElementById("admin-gate-form");
-  gateForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errEl = gateForm.querySelector(".form-error");
-    const login = gateForm.login.value.trim();
-    const password = gateForm.password.value;
-    errEl.textContent = "";
-    if (!login || !password) { errEl.textContent = "Введи ник и пароль"; return; }
-    try {
-      const r = await fetch((CONFIG.api || "") + "/api/login", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ login, password }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { errEl.textContent = data.error || `Ошибка ${r.status}`; return; }
-      if (data.role !== "admin") { errEl.textContent = "У этого аккаунта нет прав админа"; return; }
-      sessionStorage.setItem("hope.adminBearer", data.token);
-      render();
-    } catch {
-      errEl.textContent = "Не получилось соединиться с сервером";
-    }
-  });
-
   UPLOAD_SLOTS.forEach((s) => {
     const f = document.getElementById(`upload-${s.id}`);
     f?.addEventListener("submit", (e) => {
@@ -1505,7 +1449,7 @@ function enhance() {
       xhr.onload = () => {
         progEl.textContent = "";
         if (xhr.status === 200) { toast(`${s.title}: залито на сервер`); f.file.value = ""; return; }
-        if (xhr.status === 403) { sessionStorage.removeItem("hope.adminBearer"); render(); return; }
+        if (xhr.status === 403) { sessionStorage.removeItem("hope.accountBearer"); render(); return; }
         try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
         catch { errEl.textContent = `Ошибка ${xhr.status}`; }
       };
@@ -1520,7 +1464,7 @@ function enhance() {
     errEl.textContent = "";
     try {
       const r = await fetch((CONFIG.api || "") + "/api/admin/backup", { headers: { Authorization: "Bearer " + adminBearer() } });
-      if (r.status === 403) { sessionStorage.removeItem("hope.adminBearer"); render(); return; }
+      if (r.status === 403) { sessionStorage.removeItem("hope.accountBearer"); render(); return; }
       if (!r.ok) {
         let msg = `Ошибка ${r.status}`;
         try { msg = (await r.json()).error || msg; } catch {}
