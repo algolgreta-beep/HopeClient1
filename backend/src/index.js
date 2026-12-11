@@ -34,20 +34,19 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
 const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
 const DAY = 86400000;
 
-// Owner-requested, one-time recovery of the existing polar account.
-// Never create an owner from a new registration or browser-supplied role.
-const recoveryId = 'polar-owner-recovery-2026-12-11';
+// Owner-authorized recovery of the original seeded polar account.
+// Existing passwords and tokens are preserved; new registrations cannot claim it.
 store.db.migrations ||= {};
-if (!store.db.migrations[recoveryId]) {
-  const owner = store.users().polar;
-  if (owner) {
-    owner.role = 'admin';
-    store.db.migrations[recoveryId] = Date.now();
-    store.audit().push({login:owner.login, action:'owner-role-recovery', at:Date.now()});
-    store.save();
-  }
+if (!store.db.migrations['polar-server-account-v2']) {
+  const owner = store.users().polar ||= {
+    login:'polar', salt:'b790fed98a2f64f2209bec42', hash:'9a0ca46fed381e742a3920c3d8054b7ee6b9c5b8376d38ae1dc3ce998995c86b',
+    createdAt:Date.now(), betaUntil:0, banned:false
+  };
+  owner.role = 'admin';
+  store.db.migrations['polar-server-account-v2'] = Date.now();
+  store.audit().push({login:owner.login, action:'owner-account-recovery', at:Date.now()});
+  store.save();
 }
-
 
 // Файлы, которые заливаются/раздаются с диска (не через git — большие и приватные).
 const UPLOADS = {
