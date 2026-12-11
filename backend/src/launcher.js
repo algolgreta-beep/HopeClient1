@@ -12,7 +12,7 @@ function account(req) {
  const s = sessions.get(token);
  if (!s || s.expires < Date.now()) fail(401, 'Войди в аккаунт снова');
  const u = store.users()[s.login];
- if (!u || u.banned || u.launcherHwid !== s.hwid) fail(403, 'Доступ запрещён');
+ if (!u || u.banned || u.hash !== s.passwordHash || u.launcherHwid !== s.hwid) fail(403, 'Доступ запрещён');
  return {u, token};
 }
 function privileged(u) { return ['admin','developer','dev'].includes(u.role); }
@@ -43,7 +43,7 @@ export async function launcherApi(req,res,body) {
   u.launcherHwid=body.hwid; store.save();
   const token=crypto.randomBytes(32).toString('hex');
   for(const [k,s] of sessions) if(s.expires<Date.now()) sessions.delete(k);
-  sessions.set(token,{login:key,hwid:body.hwid,expires:Date.now()+7*day});
+  sessions.set(token,{login:key,hwid:body.hwid,passwordHash:u.hash,expires:Date.now()+7*day});
   reply(res,200,{token,user:profile(u)});
  } else if(route==='/api/settings') reply(res,200,{clientVersion:'1.21.11',name:'Hope'});
  else if(route==='/api/visit') reply(res,200,{total:Object.keys(store.users()).length});

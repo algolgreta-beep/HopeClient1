@@ -159,14 +159,10 @@ const auth = {
   },
   async register(nick, email, password) { await this.serverLogin(nick,password,true,email); },
   async login(nick, password) { await this.serverLogin(nick,password); },
-  async changePassword(oldPass, newPass) {
-    const users = this.users();
-    const u = users[this.current().nick.toLowerCase()];
-    if ((await this.hash(oldPass, u.salt)) !== u.hash) throw new Error("Старый пароль не подходит");
-    u.salt = this.salt();
-    u.hash = await this.hash(newPass, u.salt);
-    u.log.unshift({ t: Date.now(), text: "Пароль изменён" });
-    this.save(users);
+  async changePassword(oldPass,newPass) {
+    const r=await fetch((CONFIG.api || '')+'/api/account/password',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminBearer()},body:JSON.stringify({oldPassword:oldPass,newPassword:newPass})});
+    const data=await r.json();if(!r.ok)throw new Error(data.error || 'Не удалось сменить пароль');
+    sessionStorage.setItem('hope.accountBearer',data.token);
   },
   logout() { localStorage.removeItem("hope.session"); sessionStorage.removeItem("hope.accountBearer"); sessionStorage.removeItem("hope.adminBearer"); },
   isAdmin() { return hasPerm(this.current(), "view"); },
@@ -249,46 +245,20 @@ const BAN_TERMS = [["1", "1 день"], ["3", "3 дня"], ["7", "7 дней"], 
 function keyLabel(k) { return k.hours ? `${k.hours} ч` : `${k.days} дн.`; }
 
 const keys = {
-  all() { try { return JSON.parse(localStorage.getItem("hope.keys")) || {}; } catch { return {}; } },
-  save(k) { localStorage.setItem("hope.keys", JSON.stringify(k)); },
-  // opts.hours - ключ на часы (календарь), opts.owner - личный ключ, активирует только владелец
-  make(days, count, opts = {}) {
-    const all = this.all();
-    const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    const made = [];
-    for (let n = 0; n < count; n++) {
-      let k;
-      do {
-        const r = crypto.getRandomValues(new Uint8Array(8));
-        const chunk = (o) => [...r.slice(o, o + 4)].map((b) => abc[b % abc.length]).join("");
-        k = `HOPE-${chunk(0)}-${chunk(4)}`;
-      } while (all[k]);
-      all[k] = { days, hours: opts.hours || 0, owner: opts.owner || null, src: opts.src || "admin", created: Date.now(), usedBy: null, usedAt: 0 };
-      made.push(k);
-    }
-    this.save(all);
-    return made;
+  cache: {},
+  async request(route, body) {
+    const r=await fetch((CONFIG.api || '')+route, {method:body?'POST':'GET',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminBearer()},
+      body:body?JSON.stringify(body):undefined, cache:'no-store'});
+    const data=await r.json(); if(!r.ok) throw new Error(data.error || 'Ошибка сервера'); return data;
   },
-  redeem(key) {
-    const all = this.all();
-    const k = all[key];
-    if (!k) throw new Error("Такого ключа нет. Проверь, нет ли опечатки");
-    if (k.usedBy) throw new Error("Этот ключ уже активирован");
-    const me = auth.current();
-    if (k.owner && k.owner.toLowerCase() !== me.nick.toLowerCase()) throw new Error("Этот ключ выдан другому игроку");
-    const ms = k.hours ? k.hours * 36e5 : k.days * 864e5;
-    const label = keyLabel(k);
-    k.usedBy = me.nick;
-    k.usedAt = Date.now();
-    this.save(all);
-    auth.edit(me.nick, (u) => {
-      u.betaUntil = Math.max(Date.now(), u.betaUntil || 0) + ms;
-      if (!u.prefix) u.prefix = "beta";
-      u.log.unshift({ t: Date.now(), text: `Активирован ключ на ${label}` });
-    });
-    return label;
-  },
-  remove(key) { const all = this.all(); delete all[key]; this.save(all); },
+  async refresh() {this.cache=(await this.request('/api/admin/keys')).keys;},
+  async generate(days,count) {const r=await this.request('/api/admin/keygen',{days,count});await this.refresh();return r.keys;},
+  async activate(key) {const r=await this.request('/api/redeem',{key});auth.update(u=>{u.betaUntil=r.betaUntil;});return 'доступ обновлён';},
+  async revoke(key) {await this.request('/api/admin/key-revoke',{key});await this.refresh();},
+  all() { return this.cache; },
+  async redeem(key) { return this.activate(key); },
+
 };
 
 /* ===================== адвент-календарь =====================
@@ -315,19 +285,6 @@ const promos = {
 
 function rand01() { return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32; }
 
-function rollPrize(owner) {
-  const a = CONFIG.advent;
-  const r = rand01();
-  if (r < a.promoChance) {
-    const pct = a.promoPcts[Math.floor(rand01() * a.promoPcts.length)];
-    const code = promos.make(pct, owner);
-    return { type: "promo", code, pct, until: promos.all()[code].until };
-  }
-  const hours = rand01() < a.longKeyChance ? 4 : 1;
-  const [code] = keys.make(0, 1, { hours, owner, src: "advent" });
-  return { type: "key", code, hours };
-}
-
 // где мы в календаре: день декабря или null, если сейчас не декабрь
 function adventToday() {
   const now = new Date();
@@ -336,13 +293,14 @@ function adventToday() {
 }
 const adventKey = (year, day) => `${year}-12-${String(day).padStart(2, "0")}`;
 
-function openAdventDay() {
+async function openAdventDay() {
   const t = adventToday();
   if (!t.day) throw new Error("Календарь открыт только в декабре");
   const me = auth.current();
   const k = adventKey(t.year, t.day);
   if (me.advent?.[k]) return me.advent[k];
-  const prize = rollPrize(me.nick);
+  const result = await keys.request('/api/advent/open',{});
+  const prize = result.prize;
   auth.edit(me.nick, (u) => {
     u.advent = u.advent || {};
     u.advent[k] = { ...prize, at: Date.now() };
@@ -422,8 +380,8 @@ function prizeDialog(prize, fresh) {
   dlg.querySelector("[data-copy]").addEventListener("click", (e) => {
     navigator.clipboard?.writeText(prize.code).then(() => toast("Скопировано"), () => toast(prize.code));
   });
-  dlg.querySelector("[data-activate]")?.addEventListener("click", () => {
-    try { const label = keys.redeem(prize.code); toast(`Готово! +${label} беты`); dlg.close(); }
+  dlg.querySelector("[data-activate]")?.addEventListener("click", async () => {
+    try { const label = await keys.redeem(prize.code); toast(`Готово! +${label} беты`); dlg.close(); }
     catch (ex) { toast(ex.message); }
   });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -937,10 +895,10 @@ function secKeys() {
           <div class="key-row ${v.usedBy ? "used" : ""}">
             <code>${k}</code>
             <span>${keyLabel(v)}${v.src === "advent" ? " · календарь" : ""}</span>
-            <span class="key-st">${v.usedBy ? `у ${esc(v.usedBy)} · ${fmtTime(v.usedAt)}` : "свободен"}</span>
+            <span class="key-st">${v.revokedAt ? "отозван" : v.usedBy ? `у ${esc(v.usedBy)} · ${fmtTime(v.usedAt)}` : "свободен"}</span>
             <span class="adm-actions">
               ${v.usedBy ? "" : `<button class="chip-btn" data-copy="${k}">${I.copy} Копировать</button>`}
-              <button class="chip-btn danger" data-delkey="${k}">Удалить</button>
+              <button class="chip-btn danger" data-delkey="${k}">Отозвать</button>
             </span>
           </div>`).join("") || `<p class="muted-p" style="padding:8px 0 0">Ключей пока нет</p>`}
       </div>
@@ -1226,6 +1184,7 @@ function enhance() {
         return;
       }
       auth.update(u => {u.role = 'admin';});
+      await keys.refresh();
       location.hash = '#/admin';
     } catch { toast('Не удалось соединиться с сервером'); }
   });
@@ -1515,10 +1474,11 @@ function enhance() {
   });
 
   const keygen = document.getElementById("keygen");
-  keygen?.addEventListener("submit", (e) => {
+  keygen?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const count = Math.max(1, Math.min(50, +keygen.count.value || 1));
-    const made = keys.make(+keygen.days.value, count);
+    let made;
+    try { made = await keys.generate(+keygen.days.value, count); } catch (error) {toast(error.message); return;}
     navigator.clipboard?.writeText(made.join("\n")).catch(() => {});
     toast(count === 1 ? `Ключ ${made[0]} создан и скопирован` : `Создано ${count} ключей, скопированы`);
     render();
@@ -1526,8 +1486,8 @@ function enhance() {
   app.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => {
     navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Скопировано"), () => toast(b.dataset.copy));
   }));
-  app.querySelectorAll("[data-delkey]").forEach((b) => b.addEventListener("click", () => {
-    keys.remove(b.dataset.delkey);
+  app.querySelectorAll("[data-delkey]").forEach((b) => b.addEventListener("click", async () => {
+    try { await keys.revoke(b.dataset.delkey); } catch (error) {toast(error.message);return;}
     toast("Ключ удалён");
     render();
   }));
@@ -1544,10 +1504,10 @@ function enhance() {
       const raw = redeem.key.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
       redeem.key.value = raw.match(/.{1,4}/g)?.join("-") || "";
     });
-    redeem.addEventListener("submit", (e) => {
+    redeem.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        const days = keys.redeem(redeem.key.value.trim());
+        const days = await keys.activate(redeem.key.value.trim());
         toast(`Готово! +${days} беты`);
         render();
       } catch (ex) { shake(redeem); toast(ex.message); }
@@ -1571,10 +1531,10 @@ function enhance() {
 
   // адвент-календарь: открыть сегодняшнее окно / посмотреть прошлый приз
   const advBtn = document.getElementById("adv-open");
-  advBtn?.addEventListener("click", () => {
+  advBtn?.addEventListener("click", async () => {
     if (advBtn.classList.contains("opening")) return;
     let prize;
-    try { prize = openAdventDay(); } catch (ex) { toast(ex.message); return; }
+    try { prize = await openAdventDay(); } catch (ex) { toast(ex.message); return; }
     advBtn.classList.add("opening");
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
     setTimeout(() => prizeDialog(prize, true), calm ? 0 : 480);
@@ -1648,10 +1608,11 @@ async function restoreAccount() {
       const response = await fetch((CONFIG.api || '') + '/api/account/me', {headers:{Authorization:'Bearer ' + token}, cache:'no-store'});
       if (response.ok) {
         const profile = await response.json();
-        auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil;});
+        auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil; u.advent = profile.advent || {};});
       } else if (response.status === 401) auth.logout();
     } catch {}
   }
+  if (auth.current()?.role === 'admin') {try {await keys.refresh();}catch {}}
   render();
 }
 restoreAccount();

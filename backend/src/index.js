@@ -171,7 +171,7 @@ const routes = {
     const token = (req.headers.authorization || '').replace(/^Bearer /, '');
     const u = token && Object.values(store.users()).find(x => x.token && safeEqual(x.token, token));
     if (!u || u.banned) return send(res, 401, {error:'Нужен вход'});
-    send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0});
+    send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0, advent:u.advent || {}});
   },
   'GET /api/health': (req, res) => send(res, 200, { ok: true, time: Date.now() }),
 
@@ -220,20 +220,73 @@ const routes = {
 
   'POST /api/redeem': async (req, res, body) => {
     if (!rateLimit(req, 'redeem', 20, 3600000)) return send(res, 429, { error: 'слишком часто' });
-    const u = Object.values(store.users()).find((x) => x.token && safeEqual(x.token, body.token || ''));
+    const bearer = (req.headers.authorization || '').replace(/^Bearer /, '');
+    const u = Object.values(store.users()).find((x) => x.token && safeEqual(x.token, bearer || body.token || ''));
     if (!u) return send(res, 401, { error: 'нужен вход' });
     if (u.banned) return send(res, 403, { error: 'аккаунт заблокирован' });
-    const k = store.keys()[body.key];
+    const key = String(body.key || '').trim().toUpperCase();
+    const k = store.keys()[key];
     if (!k) return send(res, 404, { error: 'ключ не найден' });
+    if (k.revokedAt || k.flagged) return send(res, 403, {error:'Ключ отозван'});
+    if (k.owner && k.owner.toLowerCase() !== u.login.toLowerCase()) return send(res,403,{error:'Ключ выдан другому аккаунту'});
     if (k.redeemedBy) return send(res, 409, { error: 'ключ уже использован' });
     const base = Math.max(Date.now(), u.betaUntil || 0);
     u.betaUntil = base + k.days * DAY;
     k.redeemedBy = u.login; // ключ закрепляется за аккаунтом
     k.redeemedAt = Date.now();
+    k.activatedAt = k.redeemedAt;
+    k.expiresAt = u.betaUntil;
     store.save();
     send(res, 200, { ok: true, betaUntil: u.betaUntil });
   },
 
+  'POST /api/account/password': (req,res,body) => {
+    const token=(req.headers.authorization || '').replace(/^Bearer /,'');
+    const u=token && Object.values(store.users()).find(x=>x.token && safeEqual(x.token,token));
+    if(!u || u.banned) return send(res,401,{error:'Нужен вход'});
+    if(!rateLimit(req,'password',8,300000)) return send(res,429,{error:'Слишком часто'});
+    if(typeof body.oldPassword!=='string'||!verifyPassword(body.oldPassword,u.salt,u.hash)) return send(res,403,{error:'Старый пароль не подходит'});
+    if(typeof body.newPassword!=='string'||body.newPassword.length<6) return send(res,400,{error:'Пароль минимум 6 символов'});
+    Object.assign(u,hashPassword(body.newPassword)); u.token=randomToken(); store.save();
+    send(res,200,{token:u.token});
+  },
+  'POST /api/advent/open': (req,res) => {
+    const token=(req.headers.authorization || '').replace(/^Bearer /,'');
+    const u=token && Object.values(store.users()).find(x=>x.token && safeEqual(x.token,token));
+    if(!u || u.banned) return send(res,401,{error:'Нужен вход'});
+    const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Kyiv',year:'numeric',month:'numeric',day:'numeric'}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+    if(+parts.month!==12) return send(res,403,{error:'Календарь открыт в декабре'});
+    const stamp=`${parts.year}-12-${parts.day}`; u.advent ||= {};
+    if(!u.advent[stamp]) {
+      const bytes=randomBytes(3);
+      if(bytes[0]<115) {
+        const pct=[10,10,15,15,20,25][bytes[1]%6];
+        u.advent[stamp]={type:'promo',code:'HOPE-'+randomToken(4).toUpperCase(),pct,until:Date.now()+7*DAY,at:Date.now()};
+      } else {
+        const hours=bytes[1]<89?4:1;let code;do{code=makeKey();}while(store.keys()[code]);
+        store.keys()[code]={days:hours/24,hours,owner:u.login,src:'advent',createdAt:Date.now()};
+        u.advent[stamp]={type:'key',code,hours,at:Date.now()};
+      }
+      store.save();
+    }
+    send(res,200,{prize:u.advent[stamp],stamp});
+  },
+  'GET /api/admin/keys': (req, res) => {
+    if (!requireAdmin(req)) return send(res,403,{error:'Нет доступа'});
+    const keys = Object.fromEntries(Object.entries(store.keys()).map(([key,k]) => [key, {
+      days:k.days, hours:k.hours || 0, src:k.src || "admin", created:k.createdAt, usedBy:k.redeemedBy || null,
+      usedAt:k.redeemedAt || 0, revokedAt:k.revokedAt || 0, expiresAt:k.expiresAt || 0
+    }]));
+    send(res,200,{keys});
+  },
+  'POST /api/admin/key-revoke': (req,res,body) => {
+    const admin=requireAdmin(req);
+    if(!admin) return send(res,403,{error:'Нет доступа'});
+    const key=String(body.key || '').trim().toUpperCase(), k=store.keys()[key];
+    if(!k) return send(res,404,{error:'Ключ не найден'});
+    k.revokedAt=Date.now(); store.save(); audit(admin.login,'key-revoke',key);
+    send(res,200,{ok:true});
+  },
   'POST /api/admin/keygen': async (req, res, body) => {
     const admin = requireAdmin(req);
     if (!admin) return send(res, 403, { error: 'нет доступа' });
@@ -257,10 +310,10 @@ const routes = {
     const key = body.key || '';
     const hwid = body.hwid || '';
     const nonce = body.nonce || '';
-    if (!key || !hwid || !nonce) return send(res, 400, { error: 'нужны key, hwid, nonce' });
+    if (typeof key !== 'string' || !/^[a-f0-9]{64}$/i.test(hwid) || !/^[a-f0-9]{32}$/i.test(nonce)) return send(res, 400, { error: 'Неверный формат key, hwid или nonce' });
 
     const k = store.keys()[key];
-    if (!k) return send(res, 403, { error: 'ключ неверный' });
+    if (!k || k.revokedAt || k.flagged) return send(res, 403, { error: 'ключ неверный или отозван' });
 
     // обязательная проверка целостности запроса: HMAC сырого тела на ключе sha256(key)
     const sigHdr = req.headers['x-sig'] || '';
@@ -301,7 +354,10 @@ const routes = {
     }
 
     // блоб разблокировки - то, без чего клиент не работает (здесь: грант + срок)
-    const blob = Buffer.from(JSON.stringify({ ok: true, key, exp: k.expiresAt, grant: randomToken(16) }));
+    if (!k.hwid) k.hwid = hwid;
+    if (!k.grant) k.grant = randomToken(16);
+    store.save();
+    const blob = Buffer.from(JSON.stringify({ ok: true, key, exp: k.expiresAt, grant: k.grant }));
     const aes = randomBytes(32);
     const iv = randomBytes(12);
     const { ct, tag } = aesGcmEncrypt(aes, iv, blob);
@@ -331,7 +387,7 @@ const routes = {
     if (!key) return send(res, 400, { error: 'нужен key' });
 
     const k = store.keys()[key];
-    if (!k) return send(res, 403, { error: 'ключ неверный' });
+    if (!k || k.revokedAt || k.flagged) return send(res, 403, { error: 'ключ неверный или отозван' });
 
     const sigHdr = req.headers['x-sig'] || '';
     const expect = hmacSha256Hex(sha256(Buffer.from(key)), raw);
