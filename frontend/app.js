@@ -1212,6 +1212,24 @@ function strength(p) {
 }
 
 function enhance() {
+  app.querySelector('[data-admin-entry]')?.addEventListener('click', async (event) => {
+    event.preventDefault();
+    try {
+      const response = await fetch((CONFIG.api || '') + '/api/admin/check', {
+        headers:{Authorization:'Bearer ' + adminBearer()}, cache:'no-store'
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        toast(response.status === 403
+          ? 'Сервер не подтвердил права Admin у текущего аккаунта. Выйди и войди снова.'
+          : result.error || 'Не удалось проверить доступ к админке');
+        return;
+      }
+      auth.update(u => {u.role = 'admin';});
+      location.hash = '#/admin';
+    } catch { toast('Не удалось соединиться с сервером'); }
+  });
+
   app.querySelectorAll(".reveal:not(.in)").forEach((el) => io.observe(el));
 
   app.querySelectorAll(".feature").forEach((card) => {
