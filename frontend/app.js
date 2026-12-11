@@ -1623,4 +1623,17 @@ document.addEventListener("pointerleave", () => glow.classList.remove("on"));
 addEventListener("hashchange", render);
 
 try { scene = initScene(document.getElementById("scene")); } catch (e) { console.warn("3D отключено:", e); }
-render();
+async function restoreAccount() {
+  const token = sessionStorage.getItem('hope.accountBearer');
+  if (token) {
+    try {
+      const response = await fetch((CONFIG.api || '') + '/api/account/me', {headers:{Authorization:'Bearer ' + token}, cache:'no-store'});
+      if (response.ok) {
+        const profile = await response.json();
+        auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil;});
+      } else if (response.status === 401) auth.logout();
+    } catch {}
+  }
+  render();
+}
+restoreAccount();

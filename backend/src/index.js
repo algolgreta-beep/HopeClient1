@@ -34,6 +34,21 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'dev-admin-token';
 const ADMIN_IS_DEFAULT = ADMIN_TOKEN === 'dev-admin-token';
 const DAY = 86400000;
 
+// Owner-requested, one-time recovery of the existing polar account.
+// Never create an owner from a new registration or browser-supplied role.
+const recoveryId = 'polar-owner-recovery-2026-12-11';
+store.db.migrations ||= {};
+if (!store.db.migrations[recoveryId]) {
+  const owner = store.users().polar;
+  if (owner) {
+    owner.role = 'admin';
+    store.db.migrations[recoveryId] = Date.now();
+    store.audit().push({login:owner.login, action:'owner-role-recovery', at:Date.now()});
+    store.save();
+  }
+}
+
+
 // Файлы, которые заливаются/раздаются с диска (не через git — большие и приватные).
 const UPLOADS = {
   launcher: { dir: 'launcher', file: 'Hope.exe' },
@@ -153,6 +168,12 @@ function makeKey() {
 }
 
 const routes = {
+  'GET /api/account/me': (req, res) => {
+    const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+    const u = token && Object.values(store.users()).find(x => x.token && safeEqual(x.token, token));
+    if (!u || u.banned) return send(res, 401, {error:'Нужен вход'});
+    send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0});
+  },
   'GET /api/health': (req, res) => send(res, 200, { ok: true, time: Date.now() }),
 
   'POST /api/register': async (req, res, body) => {
