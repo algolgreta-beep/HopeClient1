@@ -784,7 +784,7 @@ function cabinet(tab = "overview") {
             </div>
           </div>
           <div class="cab-head-actions">
-            ${hasPerm(u, "view") ? `<a class="btn btn-ghost btn-small" href="#/admin">${I.shield} Админка</a>` : ""}
+            <a class="btn btn-ghost btn-small" href="#/admin" data-admin-entry>${I.shield} Админка</a>
             <button class="btn btn-ghost btn-small" id="logout">${I.out} Выйти</button>
           </div>
         </header>
