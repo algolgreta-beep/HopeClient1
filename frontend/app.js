@@ -782,7 +782,7 @@ function secOverview() {
   const allKeys = Object.values(keys.all());
   const now = Date.now();
   const betaCount = users.filter((u) => u.betaUntil > now).length;
-  const freeKeys = allKeys.filter((k) => !k.usedBy).length;
+  const freeKeys = allKeys.filter((k) => !k.usedBy && !k.revokedAt).length;
   const banned = users.filter((u) => banInfo(u)).length;
   const admins = users.filter((u) => hasPerm(u, "view")).length;
   const feed = users.flatMap((u) => (u.log || []).map((l) => ({ ...l, nick: u.nick })))
@@ -1488,7 +1488,7 @@ function enhance() {
   }));
   app.querySelectorAll("[data-delkey]").forEach((b) => b.addEventListener("click", async () => {
     try { await keys.revoke(b.dataset.delkey); } catch (error) {toast(error.message);return;}
-    toast("Ключ удалён");
+    toast("Ключ отозван");
     render();
   }));
 
