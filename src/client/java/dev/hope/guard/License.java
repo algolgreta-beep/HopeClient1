@@ -22,7 +22,7 @@ import java.security.MessageDigest;
 public final class License {
 
     /** true - без валидной лицензии клиент не стартует. Включить после деплоя сервера. */
-    public static final boolean ENFORCE = false;
+    public static final boolean ENFORCE = true;
 
     private static volatile boolean checked;
     private static volatile boolean licensed;

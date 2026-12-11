@@ -283,7 +283,7 @@ const routes = {
   },
   'GET /api/admin/keys': (req, res) => {
     if (!requireAdmin(req)) return send(res,403,{error:'Нет доступа'});
-    const keys = Object.fromEntries(Object.entries(store.keys()).map(([key,k]) => [key, {
+    const keys = Object.fromEntries(Object.entries(store.keys()).filter(([,k])=>k.src!=='launcher').map(([key,k]) => [key, {
       days:k.days, hours:k.hours || 0, src:k.src || "admin", created:k.createdAt, usedBy:k.redeemedBy || null,
       usedAt:k.redeemedAt || 0, revokedAt:k.revokedAt || 0, expiresAt:k.expiresAt || 0
     }]));

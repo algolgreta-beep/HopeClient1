@@ -56,7 +56,18 @@ export async function launcherApi(req,res,body) {
   const {u,token:session}=account(req), branch=body.branch||'stable', b=buildFor(u,branch);
   for(const [k,g] of grants) if(g.expires<Date.now()) grants.delete(k);
   const token=crypto.randomBytes(32).toString('hex'); grants.set(token,{session,branch,sha256:b.metadata.sha256,expires:Date.now()+120000});
-  reply(res,200,{token,build:b.metadata});
+  u.launcherKeys ||= {};
+  let clientKey=u.launcherKeys[branch];
+  let license=clientKey && store.keys()[clientKey];
+  if(!license || license.revokedAt) {
+    clientKey='CLIENT-'+crypto.randomBytes(24).toString('hex');
+    license={days:1,src:'launcher',redeemedBy:u.login,createdAt:Date.now()};
+    u.launcherKeys[branch]=clientKey;store.keys()[clientKey]=license;
+  }
+  license.activatedAt ||= Date.now();
+  license.expiresAt=branch==='beta' && !privileged(u)?Math.min(u.betaUntil,Date.now()+day):Date.now()+day;
+  store.save();
+  reply(res,200,{token,build:b.metadata,clientKey});
  } else if(route.startsWith('/api/launcher/download/') && req.method==='GET') {
   const {u,token:session}=account(req), token=route.split('/').pop(), g=grants.get(token);
   if(!g||g.session!==session||g.expires<Date.now()) fail(403,'Ссылка истекла');
