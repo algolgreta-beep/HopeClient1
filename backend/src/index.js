@@ -19,6 +19,7 @@
 //   POST /api/license/native  {key,hwid,nonce} (X-Sig)      -> бинарь: [подпись 256][len][payload][AES-GCM]
 //                             (1 HWID - 1 аккаунт: чужой HWID на привязанном ключе -> бан и отказ)
 import http from 'http';
+import { createHash } from 'node:crypto';
 import {publicLicenseKey,resourceGrant} from './key-material.js';
 import { launcherApi } from './launcher.js';
 import fs from 'fs';
@@ -181,6 +182,18 @@ const routes = {
       if(error) return send(res,404,{error:'Native DLL is not published'});
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'no-cache'});
       fs.createReadStream(file).pipe(res);
+    });
+  },
+  'GET /download/native/:sha/hopefull.dll': (req,res) => {
+    const sha=req.url.split('/')[3]||'';
+    if(!/^[a-f0-9]{64}$/.test(sha)) return send(res,404,{error:'Native release not found'});
+    const file=path.join(__dirname,'..','native','releases',sha,'hopefull.dll');
+    fs.readFile(file,(error,data)=>{
+      if(error) return send(res,404,{error:'Native release not found'});
+      const actual=createHash('sha256').update(data).digest('hex');
+      if(actual!==sha) return send(res,503,{error:'Native release integrity check failed'});
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':data.length,'Cache-Control':'public, max-age=31536000, immutable'});
+      res.end(data);
     });
   },
   'GET /api/health': (req, res) => send(res, 200, { ok: true, time: Date.now() }),
