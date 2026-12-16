@@ -173,7 +173,7 @@ const routes = {
     const token = (req.headers.authorization || '').replace(/^Bearer /, '');
     const u = token && Object.values(store.users()).find(x => x.token && safeEqual(x.token, token));
     if (!u || u.banned) return send(res, 401, {error:'Нужен вход'});
-    send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0, advent:u.advent || {}});
+    send(res, 200, {login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0, advent:u.advent || {}, createdAt:u.createdAt || 0});
   },
   'GET /api/license/public-key': (req,res) => send(res,200,publicLicenseKey),
   'GET /download/hopeguard.dll': (req,res) => {
@@ -453,6 +453,17 @@ const routes = {
     const admin = requireAdmin(req);
     if (!admin) return send(res, 403, { error: 'нет доступа' });
     send(res, 200, { ok: true, login: admin.login });
+  },
+
+  'GET /api/admin/users': (req, res) => {
+    const admin = requireAdmin(req);
+    if (!admin) return send(res,403,{error:'Нет доступа'});
+    const users = Object.values(store.users()).map(u => ({
+      login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0,
+      banned:!!u.banned, banReason:u.banReason || '', bannedAt:u.bannedAt || 0,
+      createdAt:u.createdAt || 0, email:u.email || ''
+    })).sort((a,b)=>b.createdAt-a.createdAt);
+    send(res,200,{users});
   },
 
   // Журнал действий админов (как было, что сделали).

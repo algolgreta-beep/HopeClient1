@@ -79,6 +79,7 @@ function badge(u, small) {
 const app = document.getElementById("app");
 const nav = document.getElementById("nav");
 let scene = null;
+let serverUsers = null;
 
 /* ===================== иконки ===================== */
 const I = {
@@ -113,7 +114,7 @@ const auth = {
   users() { try { return JSON.parse(localStorage.getItem("hope.users")) || {}; } catch { return {}; } },
   save(users) { localStorage.setItem("hope.users", JSON.stringify(users)); },
   current() {
-    if (!sessionStorage.getItem("hope.accountBearer")) return null;
+    if (!localStorage.getItem("hope.accountBearer")) return null;
     const nick = localStorage.getItem("hope.session");
     return nick ? this.users()[nick.toLowerCase()] || null : null;
   },
@@ -154,7 +155,7 @@ const auth = {
       betaUntil:data.betaUntil || 0, banned:false, created:users[id]?.created || Date.now(),
       log:users[id]?.log || [], uid:users[id]?.uid || nextUid(users)};
     this.save(users);
-    sessionStorage.setItem('hope.accountBearer', data.token);
+    localStorage.setItem('hope.accountBearer', data.token);
     localStorage.setItem('hope.session', data.login);
   },
   async register(nick, email, password) { await this.serverLogin(nick,password,true,email); },
@@ -162,9 +163,9 @@ const auth = {
   async changePassword(oldPass,newPass) {
     const r=await fetch((CONFIG.api || '')+'/api/account/password',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminBearer()},body:JSON.stringify({oldPassword:oldPass,newPassword:newPass})});
     const data=await r.json();if(!r.ok)throw new Error(data.error || 'Не удалось сменить пароль');
-    sessionStorage.setItem('hope.accountBearer',data.token);
+    localStorage.setItem('hope.accountBearer',data.token);
   },
-  logout() { localStorage.removeItem("hope.session"); sessionStorage.removeItem("hope.accountBearer"); sessionStorage.removeItem("hope.adminBearer"); },
+  logout() { localStorage.removeItem("hope.session"); localStorage.removeItem("hope.accountBearer"); localStorage.removeItem("hope.adminBearer"); },
   isAdmin() { return hasPerm(this.current(), "view"); },
   edit(nick, fn) {
     const users = this.users();
@@ -805,7 +806,11 @@ function secOverview() {
 
 function secUsers() {
   const me = auth.current();
-  const users = Object.values(auth.users()).sort((a, b) => b.created - a.created);
+  const users = (serverUsers || Object.values(auth.users())).map((u) => ({
+    ...u, nick:u.nick || u.login, created:u.created || u.createdAt || 0,
+    ban:u.ban || (u.banned ? {reason:u.banReason,until:0} : null),
+    uid:u.uid || "—"
+  })).sort((a, b) => b.created - a.created);
   const now = Date.now();
   const q = (adminState.q || "").toLowerCase();
   const flt = adminState.filter || "all";
@@ -979,7 +984,7 @@ function secSettings() {
 }
 
 // Admin actions use the same server session as the regular account.
-function adminBearer() { return sessionStorage.getItem('hope.accountBearer') || ''; }
+function adminBearer() { return localStorage.getItem('hope.accountBearer') || ''; }
 
 function adminPage(section = "overview") {
   const me = auth.current();
@@ -1438,7 +1443,7 @@ function enhance() {
       xhr.onload = () => {
         progEl.textContent = "";
         if (xhr.status === 200) { toast(`${s.title}: залито на сервер`); f.file.value = ""; return; }
-        if (xhr.status === 403) { sessionStorage.removeItem("hope.accountBearer"); render(); return; }
+        if (xhr.status === 403) { localStorage.removeItem("hope.accountBearer"); render(); return; }
         try { errEl.textContent = JSON.parse(xhr.responseText).error || `Ошибка ${xhr.status}`; }
         catch { errEl.textContent = `Ошибка ${xhr.status}`; }
       };
@@ -1453,7 +1458,7 @@ function enhance() {
     errEl.textContent = "";
     try {
       const r = await fetch((CONFIG.api || "") + "/api/admin/backup", { headers: { Authorization: "Bearer " + adminBearer() } });
-      if (r.status === 403) { sessionStorage.removeItem("hope.accountBearer"); render(); return; }
+      if (r.status === 403) { localStorage.removeItem("hope.accountBearer"); render(); return; }
       if (!r.ok) {
         let msg = `Ошибка ${r.status}`;
         try { msg = (await r.json()).error || msg; } catch {}
@@ -1602,13 +1607,18 @@ addEventListener("hashchange", render);
 
 try { scene = initScene(document.getElementById("scene")); } catch (e) { console.warn("3D отключено:", e); }
 async function restoreAccount() {
-  const token = sessionStorage.getItem('hope.accountBearer');
+  const token = localStorage.getItem('hope.accountBearer') || sessionStorage.getItem('hope.accountBearer');
+  if (token) localStorage.setItem('hope.accountBearer', token);
   if (token) {
     try {
       const response = await fetch((CONFIG.api || '') + '/api/account/me', {headers:{Authorization:'Bearer ' + token}, cache:'no-store'});
       if (response.ok) {
         const profile = await response.json();
-        auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil; u.advent = profile.advent || {};});
+        auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil; u.advent = profile.advent || {}; if(profile.createdAt)u.created=profile.createdAt;});
+        if (profile.role === 'admin') {
+          const usersResponse = await fetch((CONFIG.api || '') + '/api/admin/users', {headers:{Authorization:'Bearer ' + token}, cache:'no-store'});
+          if (usersResponse.ok) serverUsers = (await usersResponse.json()).users || [];
+        }
       } else if (response.status === 401) auth.logout();
     } catch {}
   }
