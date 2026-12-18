@@ -37,15 +37,26 @@ const DEFAULT_ROLES = {
   support: { perms: ["view", "users", "logs"], builtin: true },
   user: { perms: [], builtin: true },
 };
+let serverRoles = structuredClone(DEFAULT_ROLES);
+async function adminRequest(url, body) {
+  const response = await fetch((CONFIG.api || '') + url, {
+    method:body ? 'POST' : 'GET', cache:'no-store',
+    headers:{Authorization:'Bearer ' + adminBearer(), ...(body ? {'Content-Type':'application/json'} : {})},
+    ...(body ? {body:JSON.stringify(body)} : {})
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Ошибка сервера');
+  return data;
+}
 const roleStore = {
-  all() {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem("hope.roles")) || {}; } catch {}
-    return { ...structuredClone(DEFAULT_ROLES), ...saved };
+  all() { return structuredClone(serverRoles); },
+  async save(roles) {
+    const data = await adminRequest('/api/admin/roles', {roles});
+    serverRoles = data.roles;
   },
-  save(r) {
-    // храним только не-встроенные и изменённые встроенные
-    localStorage.setItem("hope.roles", JSON.stringify(r));
+  async refresh() {
+    const data = await adminRequest('/api/roles');
+    serverRoles = data.roles;
   },
 };
 function rolePerms(roleName) {
@@ -157,6 +168,7 @@ const auth = {
     this.save(users);
     localStorage.setItem('hope.accountBearer', data.token);
     localStorage.setItem('hope.session', data.login);
+    await refreshServerAdminData();
   },
   async register(nick, email, password) { await this.serverLogin(nick,password,true,email); },
   async login(nick, password) { await this.serverLogin(nick,password); },
@@ -837,7 +849,7 @@ function secUsers() {
           return `
           <div class="adm-tr ${banInfo(u) ? "banned" : ""}" role="row" data-nick="${esc(u.nick)}">
             <span class="adm-user"><i class="mini-ava">${esc(u.nick[0].toUpperCase())}</i><span><b>${esc(u.nick)}</b> ${badge(u, true)}<small>UID ${u.uid} · ${u.email ? `<button type="button" class="spoiler sm" data-spoiler aria-pressed="false" title="Нажми, чтобы показать"><span>${esc(u.email)}</span></button>` : "без почты"} · ${fmtDate(u.created)}</small>${banInfo(u) ? `<small class="ban-line">${I.lock} ${banInfo(u).until === 0 ? "навсегда" : "до " + fmtTime(banInfo(u).until)}${banInfo(u).reason ? " · " + esc(banInfo(u).reason) : ""}${banInfo(u).by ? " · " + esc(banInfo(u).by) : ""}</small>` : ""}</span></span>
-            <span><select class="field adm-select" data-act="role" ${self ? "disabled" : ""}>${roleOpts(u.role)}</select></span>
+            <span><select class="field adm-select" data-act="role" ${self || me?.role !== 'admin' ? "disabled" : ""}>${roleOpts(u.role)}</select></span>
             <span><select class="field adm-select" data-act="prefix">${prefixOpts(u.prefix)}</select></span>
             <span class="adm-beta">${beta ? (u.betaUntil - now < 864e5 ? `<b>${Math.ceil((u.betaUntil - now) / 36e5)}</b> ч` : `<b>${days}</b> дн.`) : `<em>нет</em>`}</span>
             <span class="adm-actions">
@@ -1321,15 +1333,15 @@ function enhance() {
         toast(e.target.value ? `${nick}: префикс ${PREFIXES[e.target.value].label}` : `${nick}: префикс снят`);
         render();
       });
-      row.querySelector('[data-act="role"]')?.addEventListener("change", (e) => {
+      row.querySelector('[data-act="role"]')?.addEventListener("change", async (e) => {
         const r = e.target.value;
-        auth.edit(nick, (u) => {
-          u.role = r;
-          if (hasPerm({ role: r }, "view") && !u.prefix) u.prefix = "admin";
-          if (!hasPerm({ role: r }, "view") && u.prefix === "admin") u.prefix = "";
-          u.log.unshift({ t: Date.now(), text: `Роль изменена на ${r}` });
-        });
-        toast(`${nick}: роль ${r}`);
+        e.target.disabled = true;
+        try {
+          await adminRequest('/api/admin/user-role', {login:nick, role:r});
+          const user = serverUsers?.find(u => u.login === nick);
+          if (user) user.role = r;
+          toast(`${nick}: роль ${r} сохранена`);
+        } catch (error) { toast(error.message); }
         render();
       });
       row.querySelectorAll("button[data-act]").forEach((b) => b.addEventListener("click", () => {
@@ -1363,7 +1375,7 @@ function enhance() {
   }
 
   // роли: переключение прав, удаление, создание
-  app.querySelectorAll("[data-roleperm]").forEach((b) => b.addEventListener("click", () => {
+  app.querySelectorAll("[data-roleperm]").forEach((b) => b.addEventListener("click", async () => {
     const role = b.dataset.role, perm = b.dataset.roleperm;
     if (role === "admin") return;
     const roles = roleStore.all();
@@ -1371,16 +1383,16 @@ function enhance() {
     if (!r) return;
     const on = r.perms.includes(perm);
     r.perms = on ? r.perms.filter((x) => x !== perm) : [...r.perms.filter((x) => x !== "all"), perm];
-    roleStore.save(roles);
+    try { await roleStore.save(roles); } catch (error) { toast(error.message); return; }
     render();
   }));
-  app.querySelectorAll("[data-delrole]").forEach((b) => b.addEventListener("click", () => {
+  app.querySelectorAll("[data-delrole]").forEach((b) => b.addEventListener("click", async () => {
     const role = b.dataset.delrole;
     const roles = roleStore.all();
     if (!roles[role] || roles[role].builtin) return;
     if (!confirm(`Удалить роль ${role}? Её пользователи станут user.`)) return;
     delete roles[role];
-    roleStore.save(roles);
+    try { await roleStore.save(roles); } catch (error) { toast(error.message); return; }
     const users = auth.users();
     for (const id in users) if (users[id].role === role) users[id].role = "user";
     auth.save(users);
@@ -1395,13 +1407,13 @@ function enhance() {
   }));
   const roleName = document.getElementById("role-name");
   roleName?.addEventListener("input", () => { adminState.newRole.name = roleName.value; });
-  document.getElementById("role-create")?.addEventListener("click", () => {
+  document.getElementById("role-create")?.addEventListener("click", async () => {
     const name = (adminState.newRole.name || "").trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
     if (!name) return toast("Впиши название роли");
     const roles = roleStore.all();
     if (roles[name]) return toast("Такая роль уже есть");
     roles[name] = { perms: [...adminState.newRole.perms] };
-    roleStore.save(roles);
+    try { await roleStore.save(roles); } catch (error) { toast(error.message); return; }
     adminState.newRole = { name: "", perms: [] };
     toast(`Роль ${name} создана`);
     render();
@@ -1615,14 +1627,21 @@ async function restoreAccount() {
       if (response.ok) {
         const profile = await response.json();
         auth.update(u => {u.role = profile.role; u.betaUntil = profile.betaUntil; u.advent = profile.advent || {}; if(profile.createdAt)u.created=profile.createdAt;});
-        if (profile.role === 'admin') {
-          const usersResponse = await fetch((CONFIG.api || '') + '/api/admin/users', {headers:{Authorization:'Bearer ' + token}, cache:'no-store'});
-          if (usersResponse.ok) serverUsers = (await usersResponse.json()).users || [];
-        }
+        await refreshServerAdminData();
       } else if (response.status === 401) auth.logout();
     } catch {}
   }
   if (auth.current()?.role === 'admin') {try {await keys.refresh();}catch {}}
   render();
+}
+async function refreshServerAdminData() {
+  serverUsers = null;
+  try {
+    await roleStore.refresh();
+    if (hasPerm(auth.current(), 'users')) {
+      const data = await adminRequest('/api/admin/users');
+      serverUsers = data.users || [];
+    }
+  } catch (error) { console.warn('Не удалось загрузить данные админки', error); }
 }
 restoreAccount();

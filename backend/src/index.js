@@ -139,6 +139,26 @@ function requireAdmin(req) {
   return u;
 }
 
+const defaultRoles = {
+  admin:{perms:['all'],builtin:true},
+  developer:{perms:['view','users','keys','logs'],builtin:true},
+  support:{perms:['view','users','logs'],builtin:true},
+  user:{perms:[],builtin:true}
+};
+const rolePermissions = new Set(['view','users','keys','roles','logs','settings']);
+function allRoles() {
+  return {...defaultRoles,...(store.db.roles || {}),admin:defaultRoles.admin,user:defaultRoles.user};
+}
+function accountFromRequest(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer /,'');
+  return token && Object.values(store.users()).find(u => u.token && safeEqual(u.token,token) && !u.banned);
+}
+function requirePermission(req, permission) {
+  const user = accountFromRequest(req);
+  const perms = user && allRoles()[user.role || 'user']?.perms;
+  return Array.isArray(perms) && (perms.includes('all') || perms.includes(permission)) ? user : null;
+}
+
 function audit(login, action, details = '') {
   const log = store.audit();
   log.push({ login, action, details, at: Date.now() });
@@ -295,7 +315,7 @@ const routes = {
     send(res,200,{prize:u.advent[stamp],stamp});
   },
   'GET /api/admin/keys': (req, res) => {
-    if (!requireAdmin(req)) return send(res,403,{error:'Нет доступа'});
+    if (!requirePermission(req,'keys')) return send(res,403,{error:'Нет доступа'});
     const keys = Object.fromEntries(Object.entries(store.keys()).filter(([,k])=>k.src!=='launcher').map(([key,k]) => [key, {
       days:k.days, hours:k.hours || 0, src:k.src || "admin", created:k.createdAt, usedBy:k.redeemedBy || null,
       usedAt:k.redeemedAt || 0, revokedAt:k.revokedAt || 0, expiresAt:k.expiresAt || 0
@@ -303,7 +323,7 @@ const routes = {
     send(res,200,{keys});
   },
   'POST /api/admin/key-revoke': (req,res,body) => {
-    const admin=requireAdmin(req);
+    const admin=requirePermission(req,'keys');
     if(!admin) return send(res,403,{error:'Нет доступа'});
     const key=String(body.key || '').trim().toUpperCase(), k=store.keys()[key];
     if(!k) return send(res,404,{error:'Ключ не найден'});
@@ -311,7 +331,7 @@ const routes = {
     send(res,200,{ok:true});
   },
   'POST /api/admin/keygen': async (req, res, body) => {
-    const admin = requireAdmin(req);
+    const admin = requirePermission(req,'keys');
     if (!admin) return send(res, 403, { error: 'нет доступа' });
     const days = Math.max(1, Math.min(3650, parseInt(body.days, 10) || 90));
     const count = Math.max(1, Math.min(500, parseInt(body.count, 10) || 1));
@@ -450,13 +470,13 @@ const routes = {
   // аккаунт с паролем и role=admin, подтверждённый сервером.
   'GET /api/admin/check': (req, res) => {
     if (!rateLimit(req, 'admincheck', 20, 300000)) return send(res, 429, { error: 'слишком часто' });
-    const admin = requireAdmin(req);
+    const admin = requirePermission(req,'view');
     if (!admin) return send(res, 403, { error: 'нет доступа' });
     send(res, 200, { ok: true, login: admin.login });
   },
 
   'GET /api/admin/users': (req, res) => {
-    const admin = requireAdmin(req);
+    const admin = requirePermission(req,'users');
     if (!admin) return send(res,403,{error:'Нет доступа'});
     const users = Object.values(store.users()).map(u => ({
       login:u.login, role:u.role || 'user', betaUntil:u.betaUntil || 0,
@@ -466,9 +486,53 @@ const routes = {
     send(res,200,{users});
   },
 
+  'GET /api/roles': (req,res) => {
+    if (!accountFromRequest(req)) return send(res,401,{error:'Нужен вход'});
+    send(res,200,{roles:allRoles()});
+  },
+  'POST /api/admin/user-role': (req,res,body) => {
+    const admin = requireAdmin(req);
+    if (!admin) return send(res,403,{error:'Нет доступа'});
+    const login = String(body.login || '').trim().toLowerCase();
+    const role = String(body.role || '');
+    const user = store.users()[login];
+    if (!user) return send(res,404,{error:'Пользователь не найден'});
+    if (user === admin) return send(res,400,{error:'Нельзя изменить свою роль'});
+    if (!Object.hasOwn(allRoles(),role)) return send(res,400,{error:'Роль не найдена'});
+    user.role = role;
+    audit(admin.login,'user-role',`${user.login}: ${role}`);
+    store.save();
+    send(res,200,{ok:true,role});
+  },
+  'POST /api/admin/roles': (req,res,body) => {
+    const admin = requireAdmin(req);
+    if (!admin) return send(res,403,{error:'Нет доступа'});
+    const roles = body.roles;
+    if (!roles || typeof roles !== 'object' || Array.isArray(roles) || Object.keys(roles).length > 100)
+      return send(res,400,{error:'Некорректные роли'});
+    const saved = {};
+    for (const [name,role] of Object.entries(roles)) {
+      if (name === 'admin' || name === 'user') continue;
+      if (!/^[a-z0-9_]{1,16}$/.test(name) || ['__proto__','constructor','prototype'].includes(name) ||
+          !Array.isArray(role?.perms) || role.perms.some(p=>!rolePermissions.has(p)))
+        return send(res,400,{error:'Некорректная роль'});
+      saved[name] = {perms:[...new Set(role.perms)],builtin:Object.hasOwn(defaultRoles,name)};
+    }
+    const previous = allRoles();
+    store.db.roles = saved;
+    const updated = allRoles();
+    for (const name of Object.keys(previous)) {
+      if (!Object.hasOwn(updated,name)) for (const user of Object.values(store.users()))
+        if (user.role === name) user.role = 'user';
+    }
+    audit(admin.login,'roles-update');
+    store.save();
+    send(res,200,{roles:updated});
+  },
+
   // Журнал действий админов (как было, что сделали).
   'GET /api/admin/audit': (req, res) => {
-    if (!requireAdmin(req)) return send(res, 403, { error: 'нет доступа' });
+    if (!requirePermission(req,'logs')) return send(res, 403, { error: 'нет доступа' });
     send(res, 200, { entries: store.audit().slice(-200).reverse() });
   },
 
